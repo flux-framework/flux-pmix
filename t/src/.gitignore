@@ -5,6 +5,7 @@
 /mpi_abort
 /mpi_hello
 /mpi_pingpong
+/mpi_sessions
 /mpi_version
 /notify
 /version

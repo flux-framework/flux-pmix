@@ -15,16 +15,32 @@
  * them through the plugin stack.  See flux-shell-plugins(7).
  *
  * On each fence, the shell puts the blob from openpmix under a key
- * named for its rank.  Then it enters an exchange among all shells.
- * The result has one blob from each shell.  The blobs are concatenated
- * for the fence_nb callback, in any order.
+ * named for its rank.  Then it enters an exchange among the shells
+ * that host the fence procs.  The result has one blob from each of
+ * these shells.  The blobs are concatenated for the fence_nb callback,
+ * in any order.
  *
- * The exchange tag is a sequence number.  All shells see the same
- * sequence of fences, so their tags agree.
+ * openpmix gives a fence over explicit procs to the host when all
+ * local procs have entered it.  The plugin finds the shells that host
+ * the procs.  These shells are the participants in the exchange.
+ *
+ * The exchange tag is the set of ranks and a sequence number for that
+ * set.  Clients can list the procs in different orders, but the set is
+ * the same.  Thus, the tags agree on all shells.
+ *
+ * The tag identifies ranks, not shells.  Two fences over different
+ * ranks on the same shells can be in progress at the same time.  Each
+ * shell sees the fences in the order that its local procs enter them,
+ * and this order can be different on each shell.  With a sequence
+ * number for each set of shells, the first fence on one shell could
+ * pair with a different first fence on another shell.  All procs enter
+ * fences over the same ranks in the same order.  Thus, a sequence
+ * number for each set of ranks is safe.
  *
  * The shell puts a blob on each fence.  If the fence does not collect
- * data, the blob is empty.  This prevents an old blob from being
- * exchanged again.
+ * data, the blob is empty.  The jobdict keeps a key that is put before
+ * a subset exchange, and sends it in the next exchange among all
+ * shells.  The empty blob prevents an old blob from being sent again.
  */
 
 #if HAVE_CONFIG_H
@@ -33,9 +49,12 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <jansson.h>
 #include <flux/core.h>
 #include <flux/shell.h>
+#include <flux/idset.h>
+#include <flux/taskmap.h>
 #include <pmix.h>
 #include <pmix_server.h>
 
@@ -55,17 +74,27 @@ struct fence_call {
     pmix_modex_cbfunc_t cbfunc;
     void *cbdata;
     bool collect;
-    int exchange_seq;
     char *tag;
     struct fence_call *next;    // next fence in progress
+};
+
+/* The sequence number of the next exchange over a set of ranks.
+ */
+struct fence_seq {
+    char *set;                  // encoded idset of ranks, or "all"
+    int seq;
+    struct fence_seq *next;
 };
 
 struct fence {
     flux_shell_t *shell;
     struct interthread *it;
+    const struct taskmap *taskmap;
+    int shell_rank;
+    char nspace[PMIX_MAX_NSLEN + 1]; // this job's namespace
     char key[32];               // this shell's jobdict key
     int trace_flag;
-    int exchange_seq;
+    struct fence_seq *seqs;     // one per set of ranks seen
     struct fence_call *calls;   // fences in progress, found by tag
 };
 
@@ -92,7 +121,6 @@ static struct fence_call *fence_call_create (struct fence *fx)
 
     if (!(fxcall = calloc (1, sizeof (*fxcall))))
         return NULL;
-    fxcall->exchange_seq = fx->exchange_seq++;
     return fxcall;
 }
 
@@ -233,9 +261,7 @@ static int exchange_exit_cb (flux_plugin_t *p,
         return -1;
     }
     if (errmsg) {
-        shell_warn ("pmix exchange %d failed: %s",
-                    fxcall->exchange_seq,
-                    errmsg);
+        shell_warn ("pmix exchange %s failed: %s", fxcall->tag, errmsg);
         goto done;
     }
     if (!result || result_to_data (result, &data, &ndata) < 0) {
@@ -244,8 +270,8 @@ static int exchange_exit_cb (flux_plugin_t *p,
     }
     status = PMIX_SUCCESS;
 done:
-    shell_trace ("completed pmix exchange %d: size %zu %s",
-                 fxcall->exchange_seq,
+    shell_trace ("completed pmix exchange %s: size %zu %s",
+                 fxcall->tag,
                  ndata,
                  PMIx_Error_string (status));
     // openpmix frees data when the fence is complete
@@ -279,6 +305,155 @@ static int parse_fence_attr (struct fence_call *fxcall, pmix_info_t *info)
     return 0;
 }
 
+/* Return the next sequence number for exchanges over set.
+ * Return -1 on failure.
+ */
+static int seq_next (struct fence *fx, const char *set)
+{
+    struct fence_seq *fs;
+
+    for (fs = fx->seqs; fs != NULL; fs = fs->next) {
+        if (!strcmp (fs->set, set))
+            return fs->seq++;
+    }
+    if (!(fs = calloc (1, sizeof (*fs))) || !(fs->set = strdup (set))) {
+        free (fs);
+        return -1;
+    }
+    fs->next = fx->seqs;
+    fx->seqs = fs;
+    return fs->seq++;
+}
+
+/* Find the shells that host the fence procs.
+ * Return the set of shells as a new idset.  Return NULL for a fence
+ * over the wildcard rank, or on error.  Set *statusp to PMIX_SUCCESS
+ * or to an error.
+ * If a list of explicit procs names all shells, return the set anyway.
+ * For an exchange without participants, the jobdict assumes that all
+ * tasks on all shells are in the exchange, and it retires pending keys
+ * for this reason.  This is not true when only some ranks are in the
+ * fence.
+ * If the fence names explicit ranks, set *ranksp to these ranks as a
+ * new idset.  If not, set *ranksp to NULL.  A fence over one wildcard
+ * proc is over all ranks and all shells.
+ */
+static struct idset *participants_create (struct fence *fx,
+                                          struct fence_call *fxcall,
+                                          struct idset **ranksp,
+                                          int *statusp)
+{
+    struct idset *ids = NULL;
+    struct idset *ranks = NULL;
+    int status = PMIX_ERR_NOT_SUPPORTED;
+
+    *ranksp = NULL;
+
+    if (fxcall->nprocs == 0) {
+        status = PMIX_ERR_BAD_PARAM;
+        goto error;
+    }
+    if (!(ids = idset_create (0, IDSET_FLAG_AUTOGROW))
+        || !(ranks = idset_create (0, IDSET_FLAG_AUTOGROW))) {
+        status = PMIX_ERR_NOMEM;
+        goto error;
+    }
+    for (size_t i = 0; i < fxcall->nprocs; i++) {
+        const pmix_proc_t *proc = &fxcall->procs[i];
+        int nodeid;
+
+        if (strcmp (proc->nspace, fx->nspace) != 0) {
+            shell_warn ("fence over another namespace is not supported");
+            goto error;
+        }
+        if (proc->rank == PMIX_RANK_WILDCARD) {
+            if (fxcall->nprocs != 1) {
+                shell_warn ("fence mixes wildcard and explicit ranks");
+                goto error;
+            }
+            idset_destroy (ids);
+            idset_destroy (ranks);
+            *statusp = PMIX_SUCCESS;
+            return NULL;
+        }
+        if ((nodeid = taskmap_nodeid (fx->taskmap, proc->rank)) < 0) {
+            shell_warn ("fence names rank %u, which is not in the job",
+                        (unsigned int)proc->rank);
+            status = PMIX_ERR_BAD_PARAM;
+            goto error;
+        }
+        if (idset_set (ids, nodeid) < 0
+            || idset_set (ranks, proc->rank) < 0) {
+            status = PMIX_ERR_NOMEM;
+            goto error;
+        }
+    }
+    if (!idset_test (ids, fx->shell_rank)) {
+        shell_warn ("fence over procs that are not local reached the host");
+        goto error;
+    }
+    *ranksp = ranks;
+    *statusp = PMIX_SUCCESS;
+    return ids;
+error:
+    idset_destroy (ids);
+    idset_destroy (ranks);
+    *statusp = status;
+    return NULL;
+}
+
+/* The maximum length of a rank set in a tag.  If a set is longer, for
+ * example the node roots of a large communicator, the tag has a hash
+ * of the set.
+ */
+#define TAG_SET_MAX 64
+
+/* 64-bit FNV-1a.
+ */
+static uint64_t hash_str (const char *s)
+{
+    uint64_t h = 0xcbf29ce484222325ULL;
+
+    while (*s) {
+        h ^= (unsigned char)*s++;
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+/* Create the exchange tag for a fence over ranks.  If ranks is NULL,
+ * the fence is over all ranks.  The tag is the set of ranks and a
+ * sequence number for that set.  If the set is long, the tag has a
+ * hash of the set.  Two fences that are in progress at the same time
+ * have the same tag only if their sets have the same hash and their
+ * sequence numbers are equal.  Return NULL on failure.
+ */
+static char *tag_create (struct fence *fx, const struct idset *ranks)
+{
+    char *set = NULL;
+    char *tag = NULL;
+    int seq;
+    int rc;
+
+    if (ranks) {
+        if (!(set = idset_encode (ranks, IDSET_FLAG_RANGE)))
+            return NULL;
+    }
+    else if (!(set = strdup ("all")))
+        return NULL;
+    if ((seq = seq_next (fx, set)) < 0)
+        goto done;
+    if (strlen (set) <= TAG_SET_MAX)
+        rc = asprintf (&tag, "%s:%d", set, seq);
+    else
+        rc = asprintf (&tag, "#%016" PRIx64 ":%d", hash_str (set), seq);
+    if (rc < 0)
+        tag = NULL;
+done:
+    free (set);
+    return tag;
+}
+
 static void fence_shell_cb (const flux_msg_t *msg, void *arg)
 {
     struct fence *fx = arg;
@@ -289,6 +464,9 @@ static void fence_shell_cb (const flux_msg_t *msg, void *arg)
     json_t *xcbdata;
     json_t *xempty = NULL;
     struct fence_call *fxcall;
+    struct idset *participants = NULL;
+    struct idset *ranks = NULL;
+    char *participants_str = NULL;
     int rc;
 
     if (!(fxcall = fence_call_create (fx))
@@ -312,30 +490,35 @@ static void fence_shell_cb (const flux_msg_t *msg, void *arg)
         fence_call_destroy (fxcall);
         return;
     }
-    if (fxcall->nprocs != 1
-        || fxcall->procs[0].rank != PMIX_RANK_WILDCARD) {
-        shell_warn ("fence over proc subset is not supported by flux");
-        rc = PMIX_ERR_NOT_SUPPORTED;
-        goto error;
-    }
     for (int i = 0; i < fxcall->ninfo; i++) {
         rc = parse_fence_attr (fxcall, &fxcall->info[i]);
         if (rc != PMIX_SUCCESS)
             goto error;
+    }
+    participants = participants_create (fx, fxcall, &ranks, &rc);
+    if (rc != PMIX_SUCCESS)
+        goto error;
+    if (participants) {
+        participants_str = idset_encode (participants, IDSET_FLAG_RANGE);
+        if (!participants_str) {
+            shell_warn ("error encoding fence participants");
+            rc = PMIX_ERR_NOMEM;
+            goto error;
+        }
     }
     if (!(xempty = codec_data_encode (NULL, 0))) {
         shell_warn ("error encoding empty fence data");
         rc = PMIX_ERR_NOMEM;
         goto error;
     }
-    if (asprintf (&fxcall->tag, "%d", fxcall->exchange_seq) < 0) {
+    if (!(fxcall->tag = tag_create (fx, ranks))) {
         shell_warn ("error creating fence exchange tag");
         rc = PMIX_ERR_NOMEM;
         goto error;
     }
     if (fx->trace_flag) {
-        shell_trace ("starting pmix exchange %d: size %zi",
-                     fxcall->exchange_seq,
+        shell_trace ("starting pmix exchange %s: size %zi",
+                     fxcall->tag,
                      fxcall->collect ? codec_data_length (xdata) : 0);
     }
     /* Put the blob.  If the fence does not collect data, put an empty
@@ -358,18 +541,25 @@ static void fence_shell_cb (const flux_msg_t *msg, void *arg)
     if (jobdict_call (fx,
                       "jobdict.exchange",
                       NULL,
-                      "{s:s s:s s:s}",
+                      "{s:s s:s s:s? s:s}",
                       "name", FENCE_JOBDICT,
                       "tag", fxcall->tag,
+                      "participants", participants_str,
                       "exit_topic", FENCE_EXIT_TOPIC) < 0) {
         (void)calls_pop (fx, fxcall->tag);
         rc = PMIX_ERROR;
         goto error;
     }
     json_decref (xempty);
+    free (participants_str);
+    idset_destroy (participants);
+    idset_destroy (ranks);
     return;
 error:
     json_decref (xempty);
+    free (participants_str);
+    idset_destroy (participants);
+    idset_destroy (ranks);
     fxcall->cbfunc (rc, NULL, 0, fxcall->cbdata, NULL, NULL);
     fence_call_destroy (fxcall);
 }
@@ -428,6 +618,12 @@ void fence_destroy (struct fence *fx)
             fx->calls = fxcall->next;
             fence_call_destroy (fxcall);
         }
+        while (fx->seqs) {
+            struct fence_seq *fs = fx->seqs;
+            fx->seqs = fs->next;
+            free (fs->set);
+            free (fs);
+        }
         free (fx);
         errno = saved_errno;
         global_fence_ctx = NULL;
@@ -442,16 +638,25 @@ struct fence *fence_create (flux_plugin_t *p,
     struct fence *fx;
     flux_plugin_arg_t *args;
     const char *name = NULL;
-    int shell_rank;
+    flux_jobid_t id;
 
     if (!(fx = calloc (1, sizeof (*fx))))
         return NULL;
     fx->shell = shell;
     fx->it = it;
     fx->trace_flag = 1; // stuck on for now
-    if (flux_shell_info_unpack (shell, "{s:i}", "rank", &shell_rank) < 0)
+    if (flux_shell_info_unpack (shell,
+                                "{s:I s:i}",
+                                "jobid", &id,
+                                "rank", &fx->shell_rank) < 0)
         goto error;
-    snprintf (fx->key, sizeof (fx->key), "%d", shell_rank);
+    /* The namespace is the jobid in F58, as in main.c.
+     */
+    if (flux_job_id_encode (id, "f58", fx->nspace, sizeof (fx->nspace)) < 0)
+        goto error;
+    if (!(fx->taskmap = flux_shell_get_taskmap (shell)))
+        goto error;
+    snprintf (fx->key, sizeof (fx->key), "%d", fx->shell_rank);
     if (interthread_register (it, "fence_upcall", fence_shell_cb, fx) < 0)
         goto error;
     if (flux_plugin_add_handler (p,

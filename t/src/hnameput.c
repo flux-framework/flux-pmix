@@ -17,9 +17,20 @@
  *                         orte_process_info.nodename, OPAL_STRING);
  *
  * This is PMIx_Put (PMIX_GLOBAL, PMIX_HOSTNAME, ...).  If the put
- * fails, MPI_Init fails ("db store hostname").  The client commits
- * the key with the other modex data of the process.  If the server
- * refuses the commit, it loses that data too.
+ * fails, MPI_Init fails ("db store hostname").
+ *
+ * The Standard says that a client must not put a reserved key.  In
+ * v5.0 of the Standard, PMIx_Put returns PMIX_ERR_BAD_PARAM for a
+ * reserved key.  The result depends on the client openpmix:
+ *
+ *   3.x, 4.x  The put succeeds.  The client discards the key, so the
+ *             key does not get to the server.  Open MPI 4.1 fails
+ *             only if the put fails.
+ *   5.x, 6.x  The client sends the key with the commit.  If the
+ *             server refuses a commit that has a reserved key, it
+ *             also loses the ordinary key.  The client does not get
+ *             an error.
+ *   7.x       The put fails.  The Standard permits this.
  *
  * The server registers pmix.hname for each process.  Thus, a read of
  * pmix.hname always succeeds and does not prove anything.  The
@@ -103,7 +114,8 @@ int main (int argc, char **argv)
     val.type = PMIX_STRING;
     val.data.string = hostname;
     if ((rc = PMIx_Put (PMIX_GLOBAL, PMIX_HOSTNAME, &val)) != PMIX_SUCCESS)
-        log_msg_exit ("PMIx_Put %s: %s",
+        log_msg_exit ("PMIx_Put %s refused (Open MPI 4.1 would fail"
+                      " MPI_Init): %s",
                       PMIX_HOSTNAME,
                       PMIx_Error_string (rc));
 

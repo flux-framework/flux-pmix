@@ -24,6 +24,7 @@
 #include <pmix.h>
 #include <pmix_version.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,24 @@ static void stop_after (const char *name)
 static void __attribute__ ((unused)) skipped (const char *name)
 {
     log_msg ("%s: skipped, not in this client", name);
+}
+
+/* REQUESTS_SKIP=NAME,... names the requests to skip.  Use it with a
+ * server that does not handle these requests correctly.
+ */
+static bool __attribute__ ((unused)) skip (const char *name)
+{
+    const char *list = getenv ("REQUESTS_SKIP");
+    size_t len = strlen (name);
+    const char *p;
+
+    for (p = list; p && (p = strstr (p, name)); p += len) {
+        if ((p == list || p[-1] == ',') && (p[len] == ',' || p[len] == '\0')) {
+            log_msg ("%s: skipped, REQUESTS_SKIP", name);
+            return true;
+        }
+    }
+    return false;
 }
 
 /* The blocking forms of some calls changed signature between 3.x
@@ -266,11 +285,13 @@ int main (int argc, char **argv)
      * library, so they are not sent.
      */
 #if PMIX_NUMERIC_VERSION >= 0x00050000
-    info_bool (&info[0], PMIX_GROUP_ASSIGN_CONTEXT_ID, true);
-    report ("PMIx_Group_construct",
-            PMIx_Group_construct ("grp", &self, 1, info, 1,
-                                  &results, &nresults));
-    stop_after ("PMIx_Group_construct");
+    if (!skip ("PMIx_Group_construct")) {
+        info_bool (&info[0], PMIX_GROUP_ASSIGN_CONTEXT_ID, true);
+        report ("PMIx_Group_construct",
+                PMIx_Group_construct ("grp", &self, 1, info, 1,
+                                      &results, &nresults));
+        stop_after ("PMIx_Group_construct");
+    }
 #else
     skipped ("PMIx_Group_construct");
 #endif

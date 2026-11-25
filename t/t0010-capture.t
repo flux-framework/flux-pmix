@@ -240,6 +240,13 @@ test_expect_success TSHARK_LUA 'dissector decodes a v3 capture' '
 # on the client's own packing.
 # A client library older than 4.0 lacks some of the requests, and the
 # program says which it skipped, so only those it sent are looked for.
+# An openpmix 4.x server does not reply to a group construct that it
+# refuses.  It also frees the request two times.  The client then waits
+# until the test times out.  Thus, do not send a group construct to a
+# 4.x server.
+case "$OPENPMIX_SERVER_VERSION" in
+4.*) export REQUESTS_SKIP=PMIx_Group_construct ;;
+esac
 test_expect_success TSHARK_LUA 'dissector decodes every request' '
 	run_timeout 30 flux run -N1 -n1 -o pmix.store=hash \
 		-o pmix.wirecapture=req.pcapng ${REQUESTS} >req.log 2>&1 &&

@@ -18,8 +18,11 @@
 #include "config.h"
 #endif
 #include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
 #include <pmix.h>
 #include <flux/core.h>
+#include <flux/idset.h>
 
 #include "src/common/libutil/strlcpy.h"
 #include "src/common/libutil/unsetenv_glob.h"
@@ -128,12 +131,13 @@ static int op_get (flux_plugin_t *p,
     return 0;
 }
 
-/* op_barrier - perform exchange of keys put by op_put
+/* Commit the keys from op_put.  Then do a fence over procs that
+ * collects data.  If procs is NULL, the fence is over the whole job.
  */
-static int op_barrier (flux_plugin_t *p,
-                       const char *topic,
-                       flux_plugin_arg_t *args,
-                       void *data)
+static int commit_fence (flux_plugin_t *p,
+                         flux_plugin_arg_t *args,
+                         const pmix_proc_t *procs,
+                         size_t nprocs)
 {
     pmix_status_t rc;
     pmix_info_t info;
@@ -147,11 +151,103 @@ static int op_barrier (flux_plugin_t *p,
     info.value.type = PMIX_BOOL;
     info.value.data.flag = true;
 
-    rc = PMIx_Fence (NULL, 0, &info, 1);
+    rc = PMIx_Fence (procs, nprocs, &info, 1);
     if (rc!= PMIX_SUCCESS)
         return seterror (p, args, "PMIx_Fence: %s", PMIx_Error_string (rc));
 
     return 0;
+}
+
+/* op_barrier - perform exchange of keys put by op_put
+ */
+static int op_barrier (flux_plugin_t *p,
+                       const char *topic,
+                       flux_plugin_arg_t *args,
+                       void *data)
+{
+    return commit_fence (p, args, NULL, 0);
+}
+
+/* Return the ranks on this node as a new idset, from PMIX_LOCAL_PEERS.
+ */
+static struct idset *local_peers (void)
+{
+    pmix_proc_t proc;
+    pmix_value_t *val;
+    struct idset *ids = NULL;
+
+    strlcpy (proc.nspace, myproc.nspace, sizeof (proc.nspace));
+    proc.rank = PMIX_RANK_WILDCARD;
+    if (PMIx_Get (&proc, PMIX_LOCAL_PEERS, NULL, 0, &val) != PMIX_SUCCESS)
+        return NULL;
+    if (val->type == PMIX_STRING && val->data.string)
+        ids = idset_decode (val->data.string);
+    PMIX_VALUE_RELEASE (val);
+    return ids;
+}
+
+/* op_barrier_group - fence over a group of ranks, and collect data.
+ * 'group' is "world", "node", "self", or an RFC 22 idset of ranks.
+ * The idset must include this rank.
+ *
+ * 'tag' is ignored.  upmi.h permits this.  PMIx_Fence() does not have
+ * a tag.  The server keeps fences over different groups separate,
+ * because it makes the exchange tag from the set of ranks.  Thus, the
+ * upmi tag is necessary only for two barriers over the same group at
+ * the same time.  This can occur only with threads, because this call
+ * blocks.  All members enter barriers over the same group in the same
+ * order, so a sequence number for each set of ranks pairs them.
+ */
+static int op_barrier_group (flux_plugin_t *p,
+                             const char *topic,
+                             flux_plugin_arg_t *args,
+                             void *data)
+{
+    const char *group;
+    struct idset *ids;
+    pmix_proc_t *procs;
+    size_t nprocs;
+    size_t i = 0;
+    unsigned int id;
+    int rc;
+
+    if (flux_plugin_arg_unpack (args,
+                                FLUX_PLUGIN_ARG_IN,
+                                "{s:s}",
+                                "group", &group) < 0)
+        return seterror (p, args, "error unpacking barrier_group arguments");
+    if (!strcmp (group, "world"))
+        return commit_fence (p, args, NULL, 0);
+    if (!strcmp (group, "self"))
+        return 0;
+    if (!strcmp (group, "node")) {
+        if (!(ids = local_peers ()))
+            return seterror (p, args, "error getting %s", PMIX_LOCAL_PEERS);
+    }
+    else if (!(ids = idset_decode (group)))
+        return seterror (p, args, "invalid group '%s'", group);
+    if (!idset_test (ids, myproc.rank)) {
+        idset_destroy (ids);
+        return seterror (p, args, "group '%s' does not include rank %u",
+                         group,
+                         (unsigned int)myproc.rank);
+    }
+    nprocs = idset_count (ids);
+    if (!(procs = calloc (nprocs, sizeof (procs[0])))) {
+        idset_destroy (ids);
+        return seterror (p, args, "out of memory");
+    }
+    id = idset_first (ids);
+    while (id != IDSET_INVALID_ID) {
+        strlcpy (procs[i].nspace, myproc.nspace, sizeof (procs[i].nspace));
+        procs[i].rank = id;
+        i++;
+        id = idset_next (ids, id);
+    }
+    idset_destroy (ids);
+    rc = commit_fence (p, args, procs, nprocs);
+    free (procs);
+    return rc;
 }
 
 /* op_initialize - initialize pmix library (e.g. establish connections, start
@@ -241,6 +337,7 @@ static const struct flux_plugin_handler optab[] = {
     { "upmi.put",           op_put,         NULL },
     { "upmi.get",           op_get,         NULL },
     { "upmi.barrier",       op_barrier,     NULL },
+    { "upmi.barrier_group", op_barrier_group, NULL },
     { "upmi.initialize",    op_initialize,  NULL },
     { "upmi.finalize",      op_finalize,    NULL },
     { "upmi.preinit",       op_preinit,     NULL },

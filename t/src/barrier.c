@@ -16,6 +16,7 @@
 #endif
 #include <pmix.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <flux/optparse.h>
 #include <flux/idset.h>
 
@@ -41,7 +42,13 @@ static struct optparse_option opts[] = {
       .usage = "set pmix.timeout attribute to the specified value",
     },
     { .name = "procs", .has_arg = 1, .arginfo = "IDSET",
-      .usage = "Fence over set of proc ranks (default=all)",
+      .usage = "Fence over set of proc ranks (default=all).  Ranks that"
+               " are not in the set do not enter the fence.",
+    },
+    { .name = "check-data", .has_arg = 1, .arginfo = "NAME",
+      .usage = "Before the fence, put key NAME.  After the fence, get NAME"
+               " from each member of the fence and check its value."
+               " Use with --collect-data=true.",
     },
     OPTPARSE_TABLE_END,
 };
@@ -135,7 +142,13 @@ size_t parse_info_opts (optparse_t *p, pmix_info_t *infos, size_t ninfo)
     return count;
 }
 
-size_t parse_procs_opt (optparse_t *p, pmix_proc_t *self, pmix_proc_t **procsp)
+/* Parse --procs.  Set *memberp to false if this rank is not in the
+ * set.  A proc cannot do a fence over a set that does not include it.
+ */
+size_t parse_procs_opt (optparse_t *p,
+                        pmix_proc_t *self,
+                        pmix_proc_t **procsp,
+                        bool *memberp)
 {
     size_t nprocs;
     const char *s;
@@ -143,10 +156,12 @@ size_t parse_procs_opt (optparse_t *p, pmix_proc_t *self, pmix_proc_t **procsp)
     pmix_proc_t *procs;
     unsigned int id;
 
+    *memberp = true;
     if (!(s = optparse_get_str (p, "procs", NULL)))
         return 0;
     if (!(ids = idset_decode (s)))
         log_err_exit ("could not make an idset from '%s'", s);
+    *memberp = idset_test (ids, self->rank);
     nprocs = idset_count (ids);
     if (!(procs = calloc (nprocs, sizeof (procs[0]))))
         log_err_exit ("allocating procs");
@@ -165,6 +180,45 @@ size_t parse_procs_opt (optparse_t *p, pmix_proc_t *self, pmix_proc_t **procsp)
     *procsp = procs;
     return nprocs;
 
+}
+
+/* The value of key name for proc is "name.rank".  Thus, a value from
+ * the wrong proc or the wrong fence does not match.
+ */
+static void put_check_key (const pmix_proc_t *self, const char *name)
+{
+    char val[128];
+    pmix_value_t v;
+    int rc;
+
+    snprintf (val, sizeof (val), "%s.%u", name, self->rank);
+    v.type = PMIX_STRING;
+    v.data.string = val;
+    if ((rc = PMIx_Put (PMIX_GLOBAL, name, &v)) != PMIX_SUCCESS)
+        log_msg_exit ("PMIx_Put %s: %s", name, PMIx_Error_string (rc));
+    if ((rc = PMIx_Commit ()) != PMIX_SUCCESS)
+        log_msg_exit ("PMIx_Commit: %s", PMIx_Error_string (rc));
+}
+
+static void get_check_key (const pmix_proc_t *proc, const char *name)
+{
+    char exp[128];
+    pmix_value_t *vp;
+    int rc;
+
+    snprintf (exp, sizeof (exp), "%s.%u", name, proc->rank);
+    if ((rc = PMIx_Get (proc, name, NULL, 0, &vp)) != PMIX_SUCCESS)
+        log_msg_exit ("PMIx_Get %s from rank %u: %s",
+                      name,
+                      proc->rank,
+                      PMIx_Error_string (rc));
+    if (vp->type != PMIX_STRING || strcmp (vp->data.string, exp) != 0)
+        log_msg_exit ("PMIx_Get %s from rank %u: got %s, expected %s",
+                      name,
+                      proc->rank,
+                      vp->type == PMIX_STRING ? vp->data.string : "?",
+                      exp);
+    PMIX_VALUE_RELEASE (vp);
 }
 
 int main (int argc, char **argv)
@@ -208,6 +262,7 @@ int main (int argc, char **argv)
     if (self.rank == 0)
         log_msg ("there are %d tasks",
                  valp->type == PMIX_UINT32 ? valp->data.uint32 : -1);
+    uint32_t size = valp->type == PMIX_UINT32 ? valp->data.uint32 : 0;
     PMIX_VALUE_RELEASE (valp);
 
     /* Time the fence
@@ -220,12 +275,39 @@ int main (int argc, char **argv)
     memset (info, 0, sizeof (info));
 
     size_t ninfo = parse_info_opts (p, info, sizeof (info) / sizeof (info[0]));
-    size_t nprocs = parse_procs_opt (p, &self, &procs);
+    bool member;
+    size_t nprocs = parse_procs_opt (p, &self, &procs, &member);
+    const char *check = optparse_get_str (p, "check-data", NULL);
 
-    if ((rc = PMIx_Fence (procs, nprocs, info, ninfo)))
-        log_msg_exit ("PMIx_Fence: %s", PMIx_Error_string (rc));
-    if (self.rank == 0)
-        log_msg ("completed barrier in %0.3fs.", monotime_since (t) / 1000);
+    if (member && check)
+        put_check_key (&self, check);
+    if (member) {
+        if ((rc = PMIx_Fence (procs, nprocs, info, ninfo)))
+            log_msg_exit ("PMIx_Fence: %s", PMIx_Error_string (rc));
+        if (self.rank == 0 || nprocs > 0)
+            log_msg ("completed barrier in %0.3fs.",
+                     monotime_since (t) / 1000);
+    }
+    if (member && check) {
+        /* Get one key at a time.  Concurrent gets for the same proc fail
+         * with openpmix clients before 7.0 (openpmix#4356).
+         */
+        if (nprocs > 0) {
+            for (size_t i = 0; i < nprocs; i++)
+                get_check_key (&procs[i], check);
+        }
+        else {
+            for (uint32_t r = 0; r < size; r++) {
+                pmix_proc_t peer;
+                strlcpy (peer.nspace, self.nspace, sizeof (peer.nspace));
+                peer.rank = r;
+                get_check_key (&peer, check);
+            }
+        }
+        log_msg ("checked %s from %zu procs",
+                 check,
+                 nprocs > 0 ? nprocs : (size_t)size);
+    }
 
     free (procs);
 

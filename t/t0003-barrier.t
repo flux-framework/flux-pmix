@@ -107,19 +107,75 @@ test_expect_success '2n2p barrier tolerates optional unknown attr' '
 		${BARRIER} --unknown=42
 '
 
-# N.B. This hangs in openpmix and we never get our fence upcall
-test_expect_success XFAIL '2n2p barrier with procs subset fails' '
-	test_must_fail run_timeout 30 flux run -N2 -n2 \
+# A fence over explicit procs that names all ranks is an exchange
+# among all shells.  Its tag identifies the ranks.
+test_expect_success '2n2p barrier with all procs explicitly set works' '
+	run_timeout 30 flux run -N2 -n2 \
 		-overbose=2 \
-		${BARRIER} --procs=1
+		${BARRIER} --procs=0-1 2>explicit.err &&
+	grep "flux-shell\[0\].*completed pmix exchange 0-1:0:" explicit.err &&
+	grep "flux-shell\[1\].*completed pmix exchange 0-1:0:" explicit.err
 '
 
-# This exercises the "subset" code path in our upcall, but only
-# because it assumes non-wildcard proc entry is a subset
-test_expect_success '2n2p barrier with procs explictly set fails' '
-	test_must_fail run_timeout 30 flux run -N2 -n2 \
-		-overbose=2 \
-		${BARRIER} --procs=0-1
+# Fences over a proper subset.  The barrier program calls PMIx_Fence()
+# directly, so these tests do not need flux-pmi(1).  t0008-upmi.t does
+# more tests through flux-pmi(1).  Ranks that are not in --procs do
+# not enter the fence.  With -N2 -n4, shell 0 hosts ranks 0-1 and
+# shell 1 hosts ranks 2-3.  --check-data makes each member put a key
+# before the fence, and get the key of each member after the fence.
+test_expect_success '2n4p fence over ranks on both shells works' '
+	run_timeout 30 flux run -N2 -n4 -overbose=2 \
+		${BARRIER} --procs=1,2 --collect-data=true --check-data=span \
+		2>span.err &&
+	grep "flux-shell\[0\].*completed pmix exchange 1-2:0:" span.err &&
+	grep "flux-shell\[1\].*completed pmix exchange 1-2:0:" span.err &&
+	test $(grep -c "checked span from 2 procs" span.err) -eq 2
+'
+# openpmix completes a fence over the ranks of one shell, and does not
+# send it to the host.
+test_expect_success '2n4p fence over ranks on one shell stays local' '
+	run_timeout 30 flux run -N2 -n4 -overbose=2 \
+		${BARRIER} --procs=2-3 2>local.err &&
+	test_must_fail grep "pmix exchange" local.err
+'
+# Two fences use the same shells, and the two shells see them in
+# opposite orders.  Ranks 0,2 do a fence together, and ranks 1,3 do a
+# fence together.  Ranks 0 and 3 enter late.  Thus, shell 0 sees the
+# 1,3 fence first, and shell 1 sees the 0,2 fence first.  If the tag
+# identified shells, the shells would pair the wrong fences, and ranks
+# 1 and 2 would not wait for the delay.
+#
+# The fences collect data.  Both fences on a shell are in progress at
+# the same time, and each puts its blob under the same jobdict key.
+# Each member must get the key of each member of its own fence.
+test_expect_success 'create script for crossed fences' '
+	cat >crossed.sh <<-"EOT" &&
+	#!/bin/sh
+	case $FLUX_TASK_RANK in
+	    0) procs=0,2; delay=2 ;;
+	    2) procs=0,2; delay=0 ;;
+	    1) procs=1,3; delay=0 ;;
+	    3) procs=1,3; delay=2 ;;
+	esac
+	sleep $delay
+	start=$(date +%s.%N)
+	$BARRIER --procs=$procs --collect-data=true --check-data=crossed \
+	    2>/dev/null || exit 1
+	end=$(date +%s.%N)
+	echo "$FLUX_TASK_RANK $start $end" | awk "{printf \"%d waited %.3f\\n\", \$1, \$3 - \$2}"
+	EOT
+	chmod +x crossed.sh
+'
+test_expect_success '2n4p crossed fences complete in step' '
+	BARRIER=${BARRIER} run_timeout 30 flux run -N2 -n4 -overbose=2 \
+		./crossed.sh >crossed.out 2>crossed.err &&
+	cat crossed.out &&
+	test $(wc -l <crossed.out) -eq 4 &&
+	awk "\$1 == 1 || \$1 == 2 { if (\$3 < 1.5) exit 1 }" crossed.out &&
+	grep "flux-shell\[0\].*completed pmix exchange 0,2:0:" crossed.err &&
+	grep "flux-shell\[1\].*completed pmix exchange 0,2:0:" crossed.err &&
+	grep "flux-shell\[0\].*completed pmix exchange 1,3:0:" crossed.err &&
+	grep "flux-shell\[1\].*completed pmix exchange 1,3:0:" crossed.err
 '
 
 test_expect_success '2n4p barrier works with pmix.exchange.k=1' '

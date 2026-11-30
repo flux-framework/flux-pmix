@@ -1,6 +1,7 @@
 /abort
 /barrier
 /bizcard
+/dmodex
 /getkey
 /mpi_abort
 /mpi_hello

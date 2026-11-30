@@ -16,6 +16,7 @@ AM_CPPFLAGS = \
 check_PROGRAMS = \
 	barrier \
 	bizcard \
+	hnameput \
 	version \
 	getkey \
 	abort \
@@ -54,6 +55,9 @@ barrier_LDADD = $(test_ldadd)
 
 bizcard_SOURCES = bizcard.c
 bizcard_LDADD = $(test_ldadd)
+
+hnameput_SOURCES = hnameput.c
+hnameput_LDADD = $(test_ldadd)
 
 version_SOURCES = version.c
 version_LDADD = $(test_ldadd)

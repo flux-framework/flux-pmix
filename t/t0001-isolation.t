@@ -38,4 +38,27 @@ test_expect_success 'flux pmi loads the upmi plugin in this tree' '
 	test_must_fail grep "upmi/plugins/pmix.so" ld.out
 '
 
+# All openpmix libraries have the soname libpmix.so.2.  Thus, the
+# plugin finds the client openpmix with the RUNPATH from the link, or
+# in the system directories.  Make sure that the loader found the
+# library under the client prefix from configure.  This prefix can be
+# different from the server prefix.
+#
+# Use the loader trace from the previous test.  Do not use ldd on a
+# test program.  In a build tree, the program can be a libtool wrapper
+# script, and ldd shows only what the loader would load.
+#
+# The loader can give a path through a symbolic link.  For example, on
+# EL it gives /lib64/libpmix.so.2 for a client prefix of /usr, because
+# /lib64 is a link to /usr/lib64.  Thus, compare the real paths.
+test_expect_success 'the upmi plugin loads the client openpmix' '
+	sed -n "s/.*calling init: \([^ ]*\/libpmix\.so\.2\).*/\1/p" \
+		ld.out >libpmix.out &&
+	test $(wc -l <libpmix.out) -eq 1 &&
+	lib=$(readlink -f $(cat libpmix.out)) &&
+	prefix=$(readlink -f "$OPENPMIX_CLIENT_PREFIX") &&
+	echo "loaded $lib, client prefix $prefix" &&
+	case "$lib" in "$prefix"/*) ;; *) false ;; esac
+'
+
 test_done

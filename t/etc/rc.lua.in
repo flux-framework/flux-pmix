@@ -2,7 +2,6 @@ if shell.options['pmi'] == nil then
     shell.options['pmi'] = 'pmix'
 end
 plugin.load ("@abs_top_builddir@/src/shell/plugins/.libs/pmix.so")
-shell.env_strip ("^OMPI_MCA_pmix", "^OMPI_MCA_schizo")
 shell.setenv ("OMPI_MCA_btl_tcp_if_include", "lo")
 -- The el9 CI image inherits PSM3_HAL=loopback from fluxrm/flux-core:el9,
 -- but its PSM3 rejects that value ("no matching HAL found Using: 'any'")

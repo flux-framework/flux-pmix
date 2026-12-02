@@ -173,6 +173,43 @@ int infovec_set_procs (struct infovec *iv,
     return 0;
 }
 
+/* Set a data array and steal it.
+ */
+static int set_darray_new (struct infovec *iv,
+                           const char *key,
+                           pmix_data_type_t type,
+                           void *array,
+                           size_t size)
+{
+    pmix_data_array_t *darray;
+    pmix_info_t *info;
+
+    if (!(darray = calloc (1, sizeof (*darray)))
+        || !(info = alloc_slot (iv))) {
+        free (darray);
+        return -1;
+    }
+    darray->type = type;
+    darray->size = size;
+    darray->array = array;
+    strlcpy (info->key, key, sizeof (info->key));
+    info->value.type = PMIX_DATA_ARRAY;
+    info->value.data.darray = darray;
+    return 0;
+}
+
+int infovec_set_proc_table_new (struct infovec *iv,
+                                const char *key,
+                                pmix_proc_info_t *table,
+                                size_t count)
+{
+    if (!iv || !key || !table) {
+        errno = EINVAL;
+        return -1;
+    }
+    return set_darray_new (iv, key, PMIX_PROC_INFO, table, count);
+}
+
 int infovec_set_rank (struct infovec *iv,
                       const char *key,
                       pmix_rank_t value)
@@ -246,6 +283,16 @@ pmix_info_t *infovec_info (struct infovec *iv)
     return iv->info;
 }
 
+/* Free the strings in table, but not table itself.
+ */
+static void destroy_proc_table (pmix_proc_info_t *table, size_t count)
+{
+    for (size_t i = 0; table && i < count; i++) {
+        free (table[i].hostname);
+        free (table[i].executable_name);
+    }
+}
+
 static void destroy_info_array (pmix_info_t *info, int count)
 {
     if (info) {
@@ -260,8 +307,12 @@ static void destroy_info_array (pmix_info_t *info, int count)
                         if (value->data.darray->type == PMIX_INFO) // recurse
                             destroy_info_array (value->data.darray->array,
                                                 value->data.darray->size);
-                        else
+                        else {
+                            if (value->data.darray->type == PMIX_PROC_INFO)
+                                destroy_proc_table (value->data.darray->array,
+                                                    value->data.darray->size);
                             free (value->data.darray->array);
+                        }
                         free (value->data.darray);
                     }
                     break;

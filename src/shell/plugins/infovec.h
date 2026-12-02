@@ -29,6 +29,13 @@ int infovec_set_procs (struct infovec *iv,
                        const char *key,
                        const char *nspace,
                        const struct idset *ranks);
+/* Set an array of PMIX_PROC_INFO.  On success, this steals table and the
+ * strings in it, which must be allocated with malloc.
+ */
+int infovec_set_proc_table_new (struct infovec *iv,
+                                const char *key,
+                                pmix_proc_info_t *table,
+                                size_t count);
 int infovec_set_byte_object_new (struct infovec *iv,
                                  const char *key,
                                  void *value,

@@ -39,6 +39,9 @@ static struct optparse_option opts[] = {
     { .name = "refresh", .has_arg = 0,
       .usage = "Add the PMIX_QUERY_REFRESH_CACHE qualifier",
     },
+    { .name = "nspace", .has_arg = 1, .arginfo = "NAME",
+      .usage = "Add a PMIX_NSPACE qualifier (. means this namespace)",
+    },
     { .name = "expect", .has_arg = 1, .arginfo = "NAME",
       .usage = "expect this status (default=PMIX_SUCCESS)",
     },
@@ -77,6 +80,43 @@ struct wait {
     pmix_status_t status;
 };
 
+static void print_info (const pmix_info_t *info);
+
+/* Print procs as key=rank,rank,..., infos as one line each, and the proc
+ * table as one line for each proc.
+ */
+static void print_array (const char *key, const pmix_data_array_t *a)
+{
+    if (a->type == PMIX_PROC) {
+        const pmix_proc_t *procs = a->array;
+
+        printf ("%s=", key);
+        for (size_t i = 0; i < a->size; i++)
+            printf ("%s%u", i > 0 ? "," : "", procs[i].rank);
+        printf ("\n");
+    }
+    else if (a->type == PMIX_INFO) {
+        const pmix_info_t *info = a->array;
+
+        for (size_t i = 0; i < a->size; i++)
+            print_info (&info[i]);
+    }
+    else if (a->type == PMIX_PROC_INFO) {
+        const pmix_proc_info_t *pi = a->array;
+
+        for (size_t i = 0; i < a->size; i++)
+            printf ("%s: rank=%u host=%s exe=%s pid=%d state=%d\n",
+                    key,
+                    pi[i].proc.rank,
+                    pi[i].hostname,
+                    pi[i].executable_name,
+                    (int)pi[i].pid,
+                    (int)pi[i].state);
+    }
+    else
+        printf ("%s=<array of type %d>\n", key, (int)a->type);
+}
+
 static void print_info (const pmix_info_t *info)
 {
     const pmix_value_t *val = &info->value;
@@ -96,6 +136,9 @@ static void print_info (const pmix_info_t *info)
             break;
         case PMIX_UINT16:
             printf ("%s=%hu\n", info->key, (unsigned short)val->data.uint16);
+            break;
+        case PMIX_DATA_ARRAY:
+            print_array (info->key, val->data.darray);
             break;
         default:
             printf ("%s=<type %d>\n", info->key, (int)val->type);
@@ -129,7 +172,7 @@ int main (int argc, char **argv)
     int optindex;
     pmix_proc_t self;
     pmix_query_t query;
-    pmix_info_t qual[2];
+    pmix_info_t qual[4];
     pmix_proc_t target;
     size_t nqual = 0;
     struct wait w;
@@ -178,6 +221,14 @@ int main (int argc, char **argv)
             strlcpy (qual[nqual].key, PMIX_PROCID, sizeof (qual[nqual].key));
             qual[nqual].value.type = PMIX_PROC;
             qual[nqual].value.data.proc = &target;
+            nqual++;
+        }
+        if (optparse_hasopt (p, "nspace")) {
+            const char *s = optparse_get_str (p, "nspace", NULL);
+            strlcpy (qual[nqual].key, PMIX_NSPACE, sizeof (qual[nqual].key));
+            qual[nqual].value.type = PMIX_STRING;
+            qual[nqual].value.data.string
+                = !strcmp (s, ".") ? self.nspace : (char *)s;
             nqual++;
         }
         /* A non-NULL qualifiers with nqual 0 makes the client scan

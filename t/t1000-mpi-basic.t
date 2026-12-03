@@ -168,6 +168,37 @@ test_expect_success MULTINODE_TCP '2n2p pingpong works' '
 		${MPI_PINGPONG}
 '
 
+# A 3.2 client cannot read direct modex data from a 4.2 or later server.
+# The server packs the data with its own encoding, not the client's.
+# A 4.2.8 or later 4.2 server also stores it where a ds21 client does
+# not look.  With such a pair, offer only the encodings and the store
+# that the 3.2 client can use.
+client_major=$(${FLUX_BUILD_DIR}/t/src/version \
+	| sed -n 's/^\(OpenPMIx \)\{0,1\}\([0-9]*\)\..*/\2/p')
+server_major=${OPENPMIX_SERVER_VERSION%%.*}
+if test "${client_major:-0}" -eq 3 -a "${server_major:-0}" -ge 4; then
+	DMODEX_OPTS="-o pmix.wire=v3,v21 -o pmix.store=hash"
+fi
+# With an asynchronous modex, Open MPI does not wait for the fence in
+# MPI_Init.  Thus, it gets the data of other nodes with a direct modex.
+# Open MPI 4.1 still collects the data in a background fence.  A get
+# waits for that fence, and does not use a direct modex.  With
+# collect_data=0, there is no such fence.
+test_expect_success OMPI,MULTINODE_TCP '2n4p hello works with async modex' '
+	run_timeout 60 flux run -N2 -n4 -overbose=2 \
+		${DMODEX_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
+		--env=OMPI_MCA_pmix_base_collect_data=0 \
+		${MPI_HELLO} >hello_async.out 2>hello_async.err &&
+	grep "There are 4 tasks" hello_async.out &&
+	grep dmodex_upcall hello_async.err
+'
+test_expect_success OMPI,MULTINODE_TCP '2n2p pingpong works with async modex' '
+	run_timeout 60 flux run -N2 -n2 \
+		${DMODEX_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
+		--env=OMPI_MCA_pmix_base_collect_data=0 \
+		${MPI_PINGPONG}
+'
+
 # MPICH loads the topology the server shares with PMIx_Load_topology().
 # That object belongs to the client library, which frees it in
 # PMIx_Finalize() from openpmix 5.0.10 and 6.1 on.  MPICH 5.0.1 and

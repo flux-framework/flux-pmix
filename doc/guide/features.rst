@@ -57,14 +57,13 @@ carries it to the other ranks.
      -
 
    * - :func:`PMIx_Get` of a key not exchanged in a fence
-     - no
-     - Answered with ``PMIX_ERR_NOT_IMPLEMENTED``, so the get fails
-       rather than hangs.
+     - yes
+     - Honors ``PMIX_TIMEOUT``.
 
 The Standard calls the second case a direct modex: a get of a key that
 a rank on another node has put but not yet exchanged through a fence.
-Open MPI and MPICH exchange everything in a fence at startup and do
-not depend on it.
+The get waits for the first commit of the target.  Open MPI uses a
+direct modex when ``pmix_base_async_modex`` is set.
 
 Reserved Keys
 -------------

@@ -15,6 +15,7 @@ AM_CPPFLAGS = \
 
 check_PROGRAMS = \
 	barrier \
+	dmodex \
 	bizcard \
 	hnameput \
 	version \
@@ -53,6 +54,9 @@ test_ldadd = \
 
 barrier_SOURCES = barrier.c
 barrier_LDADD = $(test_ldadd)
+
+dmodex_SOURCES = dmodex.c
+dmodex_LDADD = $(test_ldadd)
 
 bizcard_SOURCES = bizcard.c
 bizcard_LDADD = $(test_ldadd)

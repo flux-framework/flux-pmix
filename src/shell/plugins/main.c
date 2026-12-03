@@ -815,7 +815,7 @@ static int px_init (flux_plugin_t *p,
         return -1;
     }
     server_callbacks.module.abort = abort_server_cb;
-    if (!(px->dmodex = dmodex_create (shell, px->it))) {
+    if (!(px->dmodex = dmodex_create (shell, px->it, px->nspace))) {
         shell_log_error ("could not create dmodex handler");
         return -1;
     }
@@ -1162,11 +1162,35 @@ static int px_exit (flux_plugin_t *p,
     return 0;
 }
 
+/* A local task exited.  Answer requests from other shells for its
+ * data.  If the task did not commit, they could wait until the job ends.
+ */
+static int px_task_exit (flux_plugin_t *p,
+                         const char *topic,
+                         flux_plugin_arg_t *args,
+                         void *arg)
+{
+    flux_shell_t *shell;
+    flux_shell_task_t *task;
+    struct px *px;
+    int rank;
+
+    if (!(px = flux_plugin_aux_get (p, "px")))
+        return 0; // plugin disabled
+    if (!(shell = flux_plugin_get_shell (p))
+        || !(task = flux_shell_current_task (shell))
+        || flux_shell_task_info_unpack (task, "{s:i}", "rank", &rank) < 0)
+        return -1;
+    dmodex_task_exit (px->dmodex, rank);
+    return 0;
+}
+
 int flux_plugin_init (flux_plugin_t *p)
 {
     if (flux_plugin_set_name (p, FLUX_SHELL_PLUGIN_NAME) < 0
         || flux_plugin_add_handler (p, "shell.init", px_init, NULL) < 0
         || flux_plugin_add_handler (p, "task.init",  px_task_init, NULL) < 0
+        || flux_plugin_add_handler (p, "task.exit",  px_task_exit, NULL) < 0
         || flux_plugin_add_handler (p, "shell.exit",  px_exit, NULL) < 0) {
         return -1;
     }

@@ -33,7 +33,10 @@
 #include <string.h>
 #include <stdarg.h>
 
-#if !defined(MPI_VERSION) || MPI_VERSION < 4
+/* Open MPI 5.0 implements Sessions but reports MPI_VERSION 3.
+ * Thus, also test for MPI_SESSION_NULL.
+ */
+#if (!defined(MPI_VERSION) || MPI_VERSION < 4) && !defined(MPI_SESSION_NULL)
 
 int main (int argc, char *argv[])
 {

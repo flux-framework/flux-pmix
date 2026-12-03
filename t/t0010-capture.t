@@ -242,9 +242,11 @@ test_expect_success TSHARK_LUA 'dissector decodes a v3 capture' '
 # program says which it skipped, so only those it sent are looked for.
 # An openpmix 4.x server does not reply to a group construct that it
 # refuses.  It also frees the request two times.  The client then waits
-# until the test times out.  Thus, do not send a group construct to a
-# 4.x server.
+# until the test times out.  flux-pmix implements the group callback
+# for 4.2.4 and later 4.x servers, so they do not refuse it.  Thus, do
+# not send a group construct to an older 4.x server.
 case "$OPENPMIX_SERVER_VERSION" in
+4.2.[4-9]*|4.2.[1-9][0-9]*|4.[3-9]*) ;;
 4.*) export REQUESTS_SKIP=PMIx_Group_construct ;;
 esac
 test_expect_success TSHARK_LUA 'dissector decodes every request' '

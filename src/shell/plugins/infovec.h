@@ -29,6 +29,13 @@ int infovec_set_procs (struct infovec *iv,
                        const char *key,
                        const char *nspace,
                        const struct idset *ranks);
+int infovec_set_size (struct infovec *iv, const char *key, size_t val);
+/* Set an array of PMIX_PROC that is a copy of procs.
+ */
+int infovec_set_proc_array (struct infovec *iv,
+                            const char *key,
+                            const pmix_proc_t *procs,
+                            size_t nprocs);
 int infovec_set_byte_object_new (struct infovec *iv,
                                  const char *key,
                                  void *value,

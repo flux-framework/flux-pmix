@@ -50,6 +50,7 @@
 #include "abort.h"
 #include "notify.h"
 #include "dmodex.h"
+#include "group.h"
 #include "query.h"
 #include "capture.h"
 #include "log.h"
@@ -71,6 +72,9 @@ struct px {
     struct abort *abort;
     struct notify *notify;
     struct dmodex *dmodex;
+#ifdef HAVE_PMIX_GROUP
+    struct group *group;
+#endif
     struct query *query;
     const char *wire;       // pmix.wire option, or NULL
     struct capture *capture;
@@ -104,6 +108,9 @@ static void px_destroy (struct px *px)
         abort_destroy (px->abort);
         fence_destroy (px->fence);
         dmodex_destroy (px->dmodex);
+#ifdef HAVE_PMIX_GROUP
+        group_destroy (px->group);
+#endif
         query_destroy (px->query);
         log_destroy (px->log);
         capture_destroy (px->capture);
@@ -820,6 +827,13 @@ static int px_init (flux_plugin_t *p,
         return -1;
     }
     server_callbacks.module.direct_modex = dmodex_server_cb;
+#ifdef HAVE_PMIX_GROUP
+    if (!(px->group = group_create (p, px->it, exchange_k))) {
+        shell_log_error ("could not create group handler");
+        return -1;
+    }
+    server_callbacks.module.group = group_server_cb;
+#endif
     if (!(px->query = query_create (shell, px->it))) {
         shell_log_error ("could not create query handler");
         return -1;

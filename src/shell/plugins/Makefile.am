@@ -26,12 +26,16 @@ pmix_la_SOURCES = \
 	interthread.c \
 	fence.h \
 	fence.c \
+	jobdict.h \
+	jobdict.c \
 	abort.h \
 	abort.c \
 	notify.h \
 	notify.c \
 	dmodex.h \
 	dmodex.c \
+	group.h \
+	group.c \
 	query.h \
 	query.c \
 	capture.h \

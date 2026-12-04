@@ -1,0 +1,87 @@
+# Flux C style, per RFC 7.  Requires clang-format 23.1+ (listed in
+# scripts/requirements-dev.txt).  Use via scripts/clang-format-flux.
+BasedOnStyle : google
+SpaceBeforeParens : Always
+IndentWidth : 4
+BreakBeforeBraces : Custom
+BraceWrapping :
+  BeforeElse : true
+  AfterFunction : true
+UseTab : Never
+AllowShortIfStatementsOnASingleLine : false
+ConstructorInitializerAllOnOneLineOrOnePerLine : true
+AllowShortFunctionsOnASingleLine : false
+AllowShortLoopsOnASingleLine : false
+BinPackParameters : false
+BinPackArguments : false
+AllowAllParametersOfDeclarationOnNextLine : false
+# hand-aligned trailing comments are common; leave them be
+AlignTrailingComments :
+  Kind : Leave
+# RFC 7 section 8: int *ptr
+DerivePointerAlignment : false
+PointerAlignment : Right
+ColumnLimit : 88
+
+# do not put all arguments on one line unless it's the same line as the call
+PenaltyBreakBeforeFirstCallParameter : 10000000
+PenaltyReturnTypeOnItsOwnLine : 65000
+PenaltyBreakString : 10
+# an unsplittable long string should overflow, not force a break after '('
+PenaltyExcessCharacter : 10000
+
+# Preserve the hand-authored layout of jansson-style pack/unpack calls.
+# This must be a literal list -- clang-format does not accept a regex here.
+# The names are the pack/unpack-family functions that take a jansson format
+# string.  Regenerate after a new one comes into use.  Run the command below
+# and drop any match that does not take a jansson format string.
+#   grep -rhoE '\b[A-Za-z_][A-Za-z0-9_]*(pack|unpack)(_ex)?\b *\(' \
+#       --include=*.c --include=*.h src t | sed -E 's/ *\(//' | sort -u
+WhitespaceSensitiveMacros :
+- flux_msg_unpack
+- flux_msg_vpack
+- flux_plugin_arg_pack
+- flux_plugin_arg_unpack
+- flux_plugin_arg_vpack
+- flux_request_unpack
+- flux_respond_pack
+- flux_rpc_get_unpack
+- flux_shell_getopt_unpack
+- flux_shell_info_unpack
+- flux_shell_rank_info_unpack
+- flux_shell_rpc_pack
+- flux_shell_task_info_unpack
+- interthread_send_pack
+- json_pack
+- json_unpack
+
+# treat foreach macros as for loops
+ForEachMacros :
+- json_array_foreach
+- json_object_foreach
+
+SortIncludes : false
+# C style initializers: { a, b }, and multi-line tables keep block indent
+Cpp11BracedListStyle : Block
+# keep log/error messages greppable
+BreakStringLiterals : false
+IndentGotoLabels : NoIndent
+BreakBeforeBinaryOperators : NonAssignment
+# RFC 7 section 10: long && / || chains get one test per line
+BreakBinaryOperations :
+  Default : Never
+  PerOperator :
+    - Operators : ['&&', '||']
+      Style : OnePerLine
+      MinChainLength : 0
+AlignAfterOpenBracket : Align
+AlignOperands : true
+BreakBeforeTernaryOperators : true
+SpaceBeforeSquareBrackets : false
+IndentPPDirectives : None
+
+AlignConsecutiveMacros : true
+
+#
+# vi:tabstop=4 shiftwidth=4 expandtab ft=yaml
+#

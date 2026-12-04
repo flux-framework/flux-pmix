@@ -1,0 +1,12 @@
+# Code that clang-format and scripts/clang-format-flux must not reformat.
+# This is vendored or copied third party code, maintained upstream.
+#
+# Patterns are relative to this directory.  '*' does not match '/';
+# use '**' to match subdirectories.  See the clang-format documentation.
+
+# vendored libraries
+src/common/libccan/**
+src/common/libtap/**
+
+# individually copied files
+src/common/libutil/strlcpy.[ch]

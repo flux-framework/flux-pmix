@@ -28,7 +28,8 @@ Usage:
 any file is not already formatted; without it, files are edited in place.
 
 --base REF formats only lines changed relative to git REF; REF may be
-"auto" for the merge-base of HEAD with upstream master.  --staged formats
+"auto" for the merge-base of HEAD with the upstream default branch
+(master or main).  --staged formats
 only staged changes.  With either, FILE may be omitted to mean every C
 file with changes.  This is
 the intended mode for day to day use: new and modified code is held to
@@ -271,10 +272,17 @@ def check_version():
 
 
 def resolve_base(base):
-    """Resolve "auto" to the merge-base of HEAD with upstream master."""
+    """Resolve "auto" to the merge-base of HEAD with the upstream default branch."""
     if base != "auto":
         return base
-    for ref in ("upstream/master", "origin/master", "master"):
+    for ref in (
+        "upstream/master",
+        "upstream/main",
+        "origin/master",
+        "origin/main",
+        "master",
+        "main",
+    ):
         r = subprocess.run(
             ["git", "merge-base", "HEAD", ref], capture_output=True, text=True
         )

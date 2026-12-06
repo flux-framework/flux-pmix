@@ -173,6 +173,56 @@ int infovec_set_procs (struct infovec *iv,
     return 0;
 }
 
+int infovec_set_size (struct infovec *iv, const char *key, size_t value)
+{
+    pmix_info_t *info;
+
+    if (!iv || !key) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(info = alloc_slot (iv)))
+        return -1;
+    strlcpy (info->key, key, sizeof (info->key));
+    info->value.type = PMIX_SIZE;
+    info->value.data.size = value;
+    return 0;
+}
+
+int infovec_set_proc_array (struct infovec *iv,
+                            const char *key,
+                            const pmix_proc_t *procs,
+                            size_t nprocs)
+{
+    pmix_info_t *info;
+    pmix_data_array_t *darray;
+    pmix_proc_t *copy;
+
+    if (!iv || !key || (nprocs > 0 && !procs)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(darray = calloc (1, sizeof (*darray)))
+        || !(copy = calloc (nprocs > 0 ? nprocs : 1, sizeof (*copy)))) {
+        free (darray);
+        return -1;
+    }
+    if (nprocs > 0)
+        memcpy (copy, procs, nprocs * sizeof (*copy));
+    darray->type = PMIX_PROC;
+    darray->size = nprocs;
+    darray->array = copy;
+    if (!(info = alloc_slot (iv))) {
+        free (copy);
+        free (darray);
+        return -1;
+    }
+    strlcpy (info->key, key, sizeof (info->key));
+    info->value.type = PMIX_DATA_ARRAY;
+    info->value.data.darray = darray;
+    return 0;
+}
+
 int infovec_set_rank (struct infovec *iv,
                       const char *key,
                       pmix_rank_t value)

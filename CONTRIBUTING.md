@@ -25,6 +25,15 @@ in the following RFCs from the [flux-framework/rfc][1] project:
     This RFC details the preferred code style guidelines for contributions
     to Flux projects.
 
+    To check C code against RFC 7, install clang-format 23.1 or later
+    (`pip install -r scripts/requirements-dev.txt`).  Then run:
+
+        scripts/clang-format-flux --check \
+            --base $(git merge-base HEAD upstream/main)
+
+    This checks only the lines your branch changes.  Drop `--check` to
+    fix them in place.
+
  * [*RFC 47: Flux Framework Contributor Code of Conduct*][5]
 
     Behave!

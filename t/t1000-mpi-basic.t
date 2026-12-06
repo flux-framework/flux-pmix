@@ -168,15 +168,17 @@ test_expect_success MULTINODE_TCP '2n2p pingpong works' '
 		${MPI_PINGPONG}
 '
 
-# A 3.2 client cannot read direct modex data from a 4.2 or later server.
+# A 3.2 client cannot read direct modex data from a 4.2 or 5.0 server.
 # The server packs the data with its own encoding, not the client's.
 # A 4.2.8 or later 4.2 server also stores it where a ds21 client does
 # not look.  With such a pair, offer only the encodings and the store
-# that the 3.2 client can use.
+# that the 3.2 client can use.  openpmix 7.0 uses the client's encoding,
+# so it does not need this.
 client_major=$(${FLUX_BUILD_DIR}/t/src/version \
 	| sed -n 's/^\(OpenPMIx \)\{0,1\}\([0-9]*\)\..*/\2/p')
 server_major=${OPENPMIX_SERVER_VERSION%%.*}
-if test "${client_major:-0}" -eq 3 -a "${server_major:-0}" -ge 4; then
+if test "${client_major:-0}" -eq 3 -a "${server_major:-0}" -ge 4 \
+	-a "${server_major:-0}" -lt 7; then
 	DMODEX_OPTS="-o pmix.wire=v3,v21 -o pmix.store=hash"
 fi
 # With an asynchronous modex, Open MPI does not wait for the fence in
@@ -184,17 +186,36 @@ fi
 # Open MPI 4.1 still collects the data in a background fence.  A get
 # waits for that fence, and does not use a direct modex.  With
 # collect_data=0, there is no such fence.
-test_expect_success OMPI,MULTINODE_TCP '2n4p hello works with async modex' '
+#
+# Open MPI also gets the data of a rank on the same node.  With no
+# fence, the get can reach a 4.x server just after that rank commits.
+# If the client uses the ds21 store, the server finds the key only with
+# remote scope, and returns PMIX_ERR_NOT_FOUND at once.  It does not
+# look in the ds21 store, which has the local copy.  The hash store
+# keeps both copies in one place.  Thus, use the hash store with a 4.x
+# client and a 4.x server.  A 3.2 client gets the hash store above, and
+# a 5.0 or later client has no ds21 store.
+ASYNC_OPTS="${DMODEX_OPTS}"
+if test "${client_major:-0}" -eq 4 -a "${server_major:-0}" -eq 4; then
+	ASYNC_OPTS="-o pmix.store=hash ${DMODEX_OPTS}"
+fi
+# The output of a failed run is in files.  Print it, so that the test
+# log shows why the run failed.
+async_hello() {
 	run_timeout 60 flux run -N2 -n4 -overbose=2 \
-		${DMODEX_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
+		${ASYNC_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
 		--env=OMPI_MCA_pmix_base_collect_data=0 \
 		${MPI_HELLO} >hello_async.out 2>hello_async.err &&
 	grep "There are 4 tasks" hello_async.out &&
-	grep dmodex_upcall hello_async.err
+	grep -q dmodex_upcall hello_async.err ||
+	{ cat hello_async.out hello_async.err >&2; return 1; }
+}
+test_expect_success OMPI,MULTINODE_TCP '2n4p hello works with async modex' '
+	async_hello
 '
 test_expect_success OMPI,MULTINODE_TCP '2n2p pingpong works with async modex' '
 	run_timeout 60 flux run -N2 -n2 \
-		${DMODEX_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
+		${ASYNC_OPTS} --env=OMPI_MCA_pmix_base_async_modex=1 \
 		--env=OMPI_MCA_pmix_base_collect_data=0 \
 		${MPI_PINGPONG}
 '

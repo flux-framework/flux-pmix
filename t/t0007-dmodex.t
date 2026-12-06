@@ -18,15 +18,17 @@ export FLUX_SHELL_RC_PATH=${FLUX_BUILD_DIR}/t/etc
 
 test_under_flux 2
 
-# A 3.2 client cannot read direct modex data from a 4.2 or later server.
+# A 3.2 client cannot read direct modex data from a 4.2 or 5.0 server.
 # The server packs the data with its own encoding, not the client's.
 # A 4.2.8 or later 4.2 server also stores it where a ds21 client does
 # not look.  With such a pair, offer only the encodings and the store
-# that the 3.2 client can use.
+# that the 3.2 client can use.  openpmix 7.0 uses the client's encoding,
+# so it does not need this.
 client_major=$(${FLUX_BUILD_DIR}/t/src/version \
 	| sed -n 's/^\(OpenPMIx \)\{0,1\}\([0-9]*\)\..*/\2/p')
 server_major=${OPENPMIX_SERVER_VERSION%%.*}
-if test "${client_major:-0}" -eq 3 -a "${server_major:-0}" -ge 4; then
+if test "${client_major:-0}" -eq 3 -a "${server_major:-0}" -ge 4 \
+	-a "${server_major:-0}" -lt 7; then
 	DMODEX_OPTS="-o pmix.wire=v3,v21 -o pmix.store=hash"
 fi
 

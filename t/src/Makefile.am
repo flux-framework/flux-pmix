@@ -25,6 +25,7 @@ check_PROGRAMS = \
 	pmixlog \
 	requests \
 	query \
+	alloc \
 	topo \
 	mpi_version
 
@@ -84,6 +85,9 @@ requests_LDADD = $(test_ldadd)
 
 query_SOURCES = query.c
 query_LDADD = $(test_ldadd)
+
+alloc_SOURCES = alloc.c
+alloc_LDADD = $(test_ldadd)
 
 topo_SOURCES = topo.c
 topo_LDADD = $(test_ldadd) $(HWLOC_LIBS)

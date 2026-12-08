@@ -102,10 +102,12 @@ test_expect_success TSHARK_INFO_TAG 'tshark reads the info text of each packet' 
 '
 
 # The first write is the connect request, whose header begins
-# with the peer index, -1 for a client that has none yet.
+# with the peer index, -1 for a client that has none yet.  A tshark
+# older than 3.0 prints bytes with a colon between each one, so the
+# colons are removed.
 test_expect_success HAVE_TSHARK 'capture holds the raw bytes of each message' '
 	tshark -r cap-0.pcapng -T fields -e exported_pdu.exported_pdu \
-		-Y "frame.p2p_dir == 0" | head -1 >first.hex &&
+		-Y "frame.p2p_dir == 0" | head -1 | tr -d : >first.hex &&
 	test "$(cut -c1-8 first.hex)" = "ffffffff"
 '
 
@@ -153,13 +155,18 @@ test_expect_success HAVE_MERGECAP,HAVE_TSHARK 'captures of a job merge' '
 # has already pointed HOME, and so the personal directory, at the
 # trash directory.)
 #
-# A distribution can build tshark without Lua (el9 does), in which
-# case the dissector cannot run and its tests are skipped.
+# A distribution can build tshark without Lua (el8 and el9 do).  Then
+# the dissector cannot run and its tests are skipped.  Such a tshark
+# accepts -X lua_script and ignores it, so the exit code does not
+# show Lua support.  Load a script that registers a protocol and look
+# for the protocol instead.
 DISSECTOR=${FLUX_SOURCE_DIR}/src/capture/pmix.lua
 mkdir -p noplugins
 export WIRESHARK_PLUGIN_DIR=$(pwd)/noplugins
+echo 'Proto("luaprobe", "Lua probe")' >luaprobe.lua
 if test_have_prereq HAVE_TSHARK \
-	&& tshark -X lua_script:/dev/null -v >/dev/null 2>&1; then
+	&& tshark -G protocols -X lua_script:luaprobe.lua 2>/dev/null \
+		| grep -q luaprobe; then
 	test_set_prereq TSHARK_LUA
 fi
 tshark_pmix() {

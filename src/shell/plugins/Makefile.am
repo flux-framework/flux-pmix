@@ -34,6 +34,8 @@ pmix_la_SOURCES = \
 	dmodex.c \
 	query.h \
 	query.c \
+	alloc.h \
+	alloc.c \
 	capture.h \
 	capture.c \
 	log.h \

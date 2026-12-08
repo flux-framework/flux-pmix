@@ -24,8 +24,17 @@
  * A group operation is an exchange on a jobdict, as in fence.c.  The
  * shell puts its blob under a key named for its rank.  Then it enters
  * an exchange among the shells that host the members.  The tag is the
- * operation, the group ID, and a sequence number for that ID.  Thus,
- * the tags agree on all shells.
+ * operation, the group ID, the ranks of the members, and a sequence
+ * number for these.
+ *
+ * A shell counts only the operations that have members on it.  A
+ * group ID can be used again with other members, for example by Open
+ * MPI, which makes the ID from a string tag, the first member, and the
+ * size.  If the sequence were per group ID, a shell that hosts members
+ * of only the second group would not count the first.  The shells then
+ * disagree on the tag and the exchange hangs.  All shells that host
+ * members of a group count the operations on the same ID and ranks.
+ * Thus, the tags agree on all shells.
  *
  * Context ID
  * ----------
@@ -394,15 +403,47 @@ error:
     return NULL;
 }
 
-/* Create the exchange tag.  Operations on one group ID occur in the
- * same order on all shells.
+/* Encode the ranks of the members.  Clients can list the members in
+ * different orders, but the set is the same.  If a member is the
+ * wildcard rank, the group is all ranks.  Return NULL on failure.
+ */
+static char *members_encode (struct group_call *gcall)
+{
+    struct idset *ids;
+    char *s = NULL;
+
+    for (size_t i = 0; i < gcall->nprocs; i++) {
+        if (gcall->procs[i].rank == PMIX_RANK_WILDCARD)
+            return strdup ("all");
+    }
+    if (!(ids = idset_create (0, IDSET_FLAG_AUTOGROW)))
+        return NULL;
+    for (size_t i = 0; i < gcall->nprocs; i++) {
+        if (idset_set (ids, gcall->procs[i].rank) < 0)
+            goto done;
+    }
+    s = idset_encode (ids, IDSET_FLAG_RANGE);
+done:
+    idset_destroy (ids);
+    return s;
+}
+
+/* Create the exchange tag.  The members of a group enter its
+ * operations in the same order.  See the comment at the top of the
+ * file.  Return NULL on failure.
  */
 static char *tag_create (struct group *grp, struct group_call *gcall)
 {
+    char *members;
     char *set;
     char *tag;
+    int rc;
 
-    if (asprintf (&set, "%s:%s", op_name (gcall->op), gcall->id) < 0)
+    if (!(members = members_encode (gcall)))
+        return NULL;
+    rc = asprintf (&set, "%s:%s:%s", op_name (gcall->op), gcall->id, members);
+    free (members);
+    if (rc < 0)
         return NULL;
     tag = jobdict_tags_next (grp->tags, set);
     free (set);

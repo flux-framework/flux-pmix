@@ -47,7 +47,7 @@ test_expect_success GROUP 'a group on one shell gets a context ID' '
 		>one.out 2>one.err &&
 	check_agree one.out 2 &&
 	grep -x "grp.0: ctxid=0x100000000 members=0-1" one.out &&
-	grep "completed pmix group exchange construct:grp.0:0:" one.err
+	grep "completed pmix group exchange construct:grp.0:0-1:0:" one.err
 '
 test_expect_success GROUP 'a group across shells gets a context ID' '
 	run_timeout 30 flux run -N2 -n4 -overbose=2 ${GROUP} \
@@ -55,8 +55,8 @@ test_expect_success GROUP 'a group across shells gets a context ID' '
 	check_agree two.out 4 &&
 	grep -x "grp.0: ctxid=0x100000000 members=0-3" two.out &&
 	for shell in 0 1; do
-		grep "flux-shell\[$shell\].*completed pmix group exchange construct:grp.0:0: .* PMIX_SUCCESS" two.err &&
-		grep "flux-shell\[$shell\].*completed pmix group exchange destruct:grp.0:0: .* PMIX_SUCCESS" two.err ||
+		grep "flux-shell\[$shell\].*completed pmix group exchange construct:grp.0:0-3:0: .* PMIX_SUCCESS" two.err &&
+		grep "flux-shell\[$shell\].*completed pmix group exchange destruct:grp.0:0-3:0: .* PMIX_SUCCESS" two.err ||
 		return 1
 	done
 '

@@ -107,6 +107,21 @@ test_expect_success GROUP 'disjoint groups get different context IDs' '
 	grep -x "a.0: ctxid=0x100000000 members=0-1" a.out &&
 	grep -x "b.0: ctxid=0x300000000 members=2-3" b.out
 '
+# One group ID is used again with other members, as Open MPI does when
+# MPI_Comm_create_from_group() gets the same string tag for groups with
+# the same first member and size.  Shell 2 takes no part in the first
+# group, so the tag must not depend on how many times a shell saw the
+# ID alone.
+test_expect_success GROUP 'a group ID is used again with other members' '
+	run_timeout 30 flux run -N3 -n3 -overbose=2 ${GROUP} --same-id \
+		--name=x --procs=0-1 --procs=0,2 --count=4 \
+		>reuse.out 2>reuse.err &&
+	test $(wc -l <reuse.out) -eq 8 &&
+	test $(grep -c "^x\.[02]: ctxid=.* members=0-1$" reuse.out) -eq 4 &&
+	test $(grep -c "^x\.[13]: ctxid=.* members=0,2$" reuse.out) -eq 4 &&
+	grep "flux-shell\[2\].*completed pmix group exchange construct:x:0,2:1:" \
+		reuse.err
+'
 test_expect_success GROUP 'group info is accepted' '
 	run_timeout 30 flux run -N2 -n4 ${GROUP} --info --count=2 >info.out &&
 	check_agree info.out 8

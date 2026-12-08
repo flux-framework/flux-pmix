@@ -10,8 +10,8 @@
 
 /* pmix_group.c - construct and destruct PMIx groups
  *
- * Usage: pmix_group [--procs=IDSET] [--count=N] [--name=NAME] [--info]
- *        [--expect-status=STATUS]
+ * Usage: pmix_group [--procs=IDSET ...] [--count=N] [--name=NAME]
+ *        [--same-id] [--info] [--check-info] [--expect-status=STATUS]
  *
  * The procs in IDSET construct N groups, one after the other.  Each
  * asks for a context ID.  Each member prints a line for each group:
@@ -19,6 +19,11 @@
  *   NAME.I: ctxid=0x... members=IDSET
  *
  * The test compares the lines of the members.
+ *
+ * --procs can be given more than once.  The sets take turns: group I is
+ * over set I modulo the number of sets.  With --same-id, every group
+ * has the ID NAME, and the line starts with NAME.I all the same.  Then
+ * one ID is used again with other members, as Open MPI can do.
  *
  * With --info, each member puts its rank under PMIX_GROUP_LOCAL_CID in
  * PMIX_GROUP_INFO.  The servers store it, qualified by the context ID.
@@ -66,7 +71,11 @@ const char *opt_usage = "[OPTIONS]";
 
 static struct optparse_option opts[] = {
     { .name = "procs", .has_arg = 1, .arginfo = "IDSET",
-      .usage = "Construct over these ranks (default=all)",
+      .usage = "Construct over these ranks (default=all).  Repeat to"
+               " take turns over several sets.",
+    },
+    { .name = "same-id", .has_arg = 0,
+      .usage = "Give every group the ID NAME",
     },
     { .name = "count", .has_arg = 1, .arginfo = "N",
       .usage = "Construct N groups, one after the other (default=1)",
@@ -85,6 +94,8 @@ static struct optparse_option opts[] = {
     },
     OPTPARSE_TABLE_END,
 };
+
+#define MAX_SETS 8
 
 static pmix_proc_t self;
 
@@ -187,9 +198,9 @@ static char *members_encode (const pmix_info_t *results, size_t nresults)
 int main (int argc, char **argv)
 {
     optparse_t *p;
-    pmix_proc_t *procs;
-    size_t nprocs;
-    struct idset *ids = NULL;
+    struct idset *sets[MAX_SETS];
+    int nsets;
+    bool same_id;
     const char *name;
     const char *expect;
     pmix_status_t expect_status = PMIX_SUCCESS;
@@ -209,6 +220,7 @@ int main (int argc, char **argv)
         exit (1);
     name = optparse_get_str (p, "name", "grp");
     count = optparse_get_int (p, "count", 1);
+    same_id = optparse_hasopt (p, "same-id");
     info_opt = optparse_hasopt (p, "info");
     check_info = optparse_hasopt (p, "check-info");
     expect = optparse_get_str (p, "expect-status", NULL);
@@ -224,27 +236,30 @@ int main (int argc, char **argv)
     unsigned int size = val->data.uint32;
     PMIX_VALUE_RELEASE (val);
 
+    nsets = 0;
     if (optparse_hasopt (p, "procs")) {
-        if (!(ids = idset_decode (optparse_get_str (p, "procs", NULL))))
-            log_msg_exit ("could not decode --procs");
+        const char *arg;
+        optparse_getopt_iterator_reset (p, "procs");
+        while ((arg = optparse_getopt_next (p, "procs"))) {
+            if (nsets == MAX_SETS)
+                log_msg_exit ("too many --procs");
+            if (!(sets[nsets++] = idset_decode (arg)))
+                log_msg_exit ("could not decode --procs %s", arg);
+        }
     }
     else {
-        if (!(ids = idset_create (size, 0))
-            || idset_range_set (ids, 0, size - 1) < 0)
+        if (!(sets[0] = idset_create (size, 0))
+            || idset_range_set (sets[0], 0, size - 1) < 0)
             log_msg_exit ("could not create idset");
-    }
-    if (!idset_test (ids, self.rank))
-        goto done;
-    nprocs = idset_count (ids);
-    PMIX_PROC_CREATE (procs, nprocs);
-    unsigned int r = idset_first (ids);
-    for (size_t i = 0; i < nprocs; i++) {
-        PMIX_PROC_LOAD (&procs[i], self.nspace, r);
-        r = idset_next (ids, r);
+        nsets = 1;
     }
 
     for (int i = 0; i < count; i++) {
+        struct idset *ids = sets[i % nsets];
+        pmix_proc_t *procs;
+        size_t nprocs;
         char grp[64];
+        char label[64];
         pmix_info_t info[2];
         size_t ninfo = 1;
         pmix_info_t *results = NULL;
@@ -253,7 +268,20 @@ int main (int argc, char **argv)
         bool have_ctxid = false;
         char *members;
 
-        snprintf (grp, sizeof (grp), "%s.%d", name, i);
+        if (!idset_test (ids, self.rank))
+            continue;
+        nprocs = idset_count (ids);
+        PMIX_PROC_CREATE (procs, nprocs);
+        unsigned int r = idset_first (ids);
+        for (size_t j = 0; j < nprocs; j++) {
+            PMIX_PROC_LOAD (&procs[j], self.nspace, r);
+            r = idset_next (ids, r);
+        }
+        snprintf (label, sizeof (label), "%s.%d", name, i);
+        if (same_id)
+            snprintf (grp, sizeof (grp), "%s", name);
+        else
+            snprintf (grp, sizeof (grp), "%s", label);
         PMIX_INFO_LOAD (&info[0], PMIX_GROUP_ASSIGN_CONTEXT_ID, NULL, PMIX_BOOL);
         if (info_opt)
             group_info_load (&info[ninfo++], self.rank);
@@ -270,17 +298,18 @@ int main (int argc, char **argv)
             if (rc != expect_status)
                 log_msg_exit ("%d: %s: %s, expected %s",
                               self.rank,
-                              grp,
+                              label,
                               PMIx_Error_string (rc),
                               expect);
             if (self.rank == idset_first (ids))
-                printf ("%s: %s\n", grp, expect);
+                printf ("%s: %s\n", label, expect);
+            PMIX_PROC_FREE (procs, nprocs);
             continue;
         }
         if (rc != PMIX_SUCCESS)
             log_msg_exit ("%d: PMIx_Group_construct %s: %s",
                           self.rank,
-                          grp,
+                          label,
                           PMIx_Error_string (rc));
         for (size_t j = 0; j < nresults; j++) {
             if (PMIX_CHECK_KEY (&results[j], PMIX_GROUP_CONTEXT_ID)) {
@@ -289,9 +318,9 @@ int main (int argc, char **argv)
             }
         }
         if (!have_ctxid)
-            log_msg_exit ("%d: %s: no context ID", self.rank, grp);
+            log_msg_exit ("%d: %s: no context ID", self.rank, label);
         members = members_encode (results, nresults);
-        printf ("%s: ctxid=%#zx members=%s\n", grp, ctxid, members);
+        printf ("%s: ctxid=%#zx members=%s\n", label, ctxid, members);
         fflush (stdout);
         free (members);
         if (info_opt && check_info) {
@@ -302,12 +331,12 @@ int main (int argc, char **argv)
         if ((rc = PMIx_Group_destruct (grp, NULL, 0)) != PMIX_SUCCESS)
             log_msg_exit ("%d: PMIx_Group_destruct %s: %s",
                           self.rank,
-                          grp,
+                          label,
                           PMIx_Error_string (rc));
+        PMIX_PROC_FREE (procs, nprocs);
     }
-    PMIX_PROC_FREE (procs, nprocs);
-done:
-    idset_destroy (ids);
+    for (int i = 0; i < nsets; i++)
+        idset_destroy (sets[i]);
     if ((rc = PMIx_Finalize (NULL, 0)) != PMIX_SUCCESS)
         log_msg_exit ("PMIx_Finalize: %s", PMIx_Error_string (rc));
     optparse_destroy (p);

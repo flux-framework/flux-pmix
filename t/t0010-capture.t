@@ -102,10 +102,12 @@ test_expect_success TSHARK_INFO_TAG 'tshark reads the info text of each packet' 
 '
 
 # The first write is the connect request, whose header begins
-# with the peer index, -1 for a client that has none yet.
+# with the peer index, -1 for a client that has none yet.  A tshark
+# older than 3.0 prints bytes with a colon between each one, so the
+# colons are removed.
 test_expect_success HAVE_TSHARK 'capture holds the raw bytes of each message' '
 	tshark -r cap-0.pcapng -T fields -e exported_pdu.exported_pdu \
-		-Y "frame.p2p_dir == 0" | head -1 >first.hex &&
+		-Y "frame.p2p_dir == 0" | head -1 | tr -d : >first.hex &&
 	test "$(cut -c1-8 first.hex)" = "ffffffff"
 '
 

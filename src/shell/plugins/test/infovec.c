@@ -211,6 +211,35 @@ void nested (void)
     infovec_destroy (iv1);
 }
 
+void arrays (void)
+{
+    struct infovec *iv;
+    pmix_proc_info_t *table;
+    pmix_info_t *info;
+
+    if (!(iv = infovec_create ()))
+        BAIL_OUT ("infovec_create failed");
+
+    if (!(table = calloc (1, sizeof (*table)))
+        || !(table[0].hostname = strdup ("host"))
+        || !(table[0].executable_name = strdup ("exe")))
+        BAIL_OUT ("out of memory");
+    ok (infovec_set_proc_table_new (iv, "table", table, 1) == 0,
+        "infovec_set_proc_table_new works");
+
+    info = infovec_info (iv);
+    ok (info[0].value.type == PMIX_DATA_ARRAY
+        && info[0].value.data.darray->type == PMIX_PROC_INFO
+        && info[0].value.data.darray->size == 1,
+        "table has expected type and size");
+
+    errno = 0;
+    ok (infovec_set_proc_table_new (iv, "foo", NULL, 1) < 0 && errno == EINVAL,
+        "infovec_set_proc_table_new table=NULL fails with EINVAL");
+
+    infovec_destroy (iv);
+}
+
 void badarg (void)
 {
     struct infovec *iv;
@@ -285,6 +314,7 @@ int main (int argc, char **argv)
     nested ();
     empty_procs ();
     expansion (32); // make it > INFOVEC_CHUNK (8)
+    arrays ();
     badarg ();
 
     done_testing ();

@@ -223,20 +223,33 @@ The keys are those of section 7.1.4.
      - The members of a process set.
 
    * - :const:`PMIX_QUERY_NAMESPACES`,
-       :const:`PMIX_QUERY_NAMESPACE_INFO`,
-       :const:`PMIX_QUERY_JOB_STATUS`
+       :const:`PMIX_QUERY_NAMESPACE_INFO`
+     - yes
+     - This job only.
+
+   * - :const:`PMIX_QUERY_JOB_STATUS`
      - no
-     - The job and its status.
+     - The status of the job.
 
    * - :const:`PMIX_QUERY_PROC_TABLE`,
        :const:`PMIX_QUERY_LOCAL_PROC_TABLE`
-     - no
-     - The process table.
+     - yes
+     - A task on a node whose shell has exited is in the table as
+       terminated, with pid 0 and exit code 0.  Its real exit code
+       is not known.
 
-   * - :const:`PMIX_QUERY_SUPPORTED_KEYS`,
-       :const:`PMIX_QUERY_SUPPORTED_QUALIFIERS`
-     - no
+   * - :const:`PMIX_TIME_REMAINING`
+     - yes
+     - Not found if the job has no time limit, or if the time is more
+       than a ``uint32_t`` can hold.
+
+   * - :const:`PMIX_QUERY_SUPPORTED_KEYS`
+     - yes
      - What the callback answers.
+
+   * - :const:`PMIX_QUERY_SUPPORTED_QUALIFIERS`
+     - no
+     -
 
    * - :const:`PMIX_QUERY_SPAWN_SUPPORT`,
        :const:`PMIX_QUERY_DEBUG_SUPPORT`,
@@ -245,7 +258,7 @@ The keys are those of section 7.1.4.
      - What the host supports.
 
    * - :const:`PMIX_QUERY_QUEUE_LIST`, :const:`PMIX_QUERY_QUEUE_STATUS`,
-       :const:`PMIX_QUERY_ALLOC_STATUS`, :const:`PMIX_TIME_REMAINING`
+       :const:`PMIX_QUERY_ALLOC_STATUS`
      - no
      - The scheduler and the allocation.
 
@@ -269,17 +282,20 @@ of strings.  It adds :const:`PMIX_QUERY_REFRESH_CACHE`, which
 OpenPMIx 4.2.5 and later ignores: the client and server each answer
 what they can from their own data before asking further.
 
-The keys marked **no** that describe the job and its processes
-could be answered from the shell's own data; those that describe
-the scheduler and the allocation would need a request to the Flux
-instance.  :const:`PMIX_QUERY_AVAIL_SERVERS` is answered in the
-client from the rendezvous files servers write for tools, which the
-job shell's server does not write, so the answer is empty.
+The keys marked **no** that describe the scheduler and the
+allocation would need a request to the Flux instance.
+:const:`PMIX_QUERY_AVAIL_SERVERS` is answered in the client from the
+rendezvous files servers write for tools, which the job shell's server
+does not write, so the answer is empty.
 
 A query names one or more keys.  The client answers what it can and
-sends the rest to the server, so the callback sees only the keys
-marked **no**, and a query that mixes the two fails as a whole: the
-client discards its own answers on an error from the server.
+sends the rest to the server.  If the callback has no answer for any
+of them, the query fails as a whole: the client discards its own
+answers on an error from the server.
+
+A call with one query returns the answers.  A call with several queries
+returns a :const:`PMIX_QUERY_RESULTS` array for each query that has
+answers.  The array starts with the qualifiers of the query.
 
 Synchronization
 ---------------

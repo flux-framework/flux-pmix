@@ -39,6 +39,7 @@ TESTSCRIPTS = \
 	t0013-topo.t \
 	t0014-version.t \
 	t0015-query.t \
+	t0016-group.t \
 	t0017-alloc.t \
 	t1000-mpi-basic.t \
 	t1002-mpi-abort.t \

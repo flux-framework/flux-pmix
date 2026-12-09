@@ -47,9 +47,7 @@
 #include "config.h"
 #endif
 #include <string.h>
-#include <stdarg.h>
 #include <stdint.h>
-#include <inttypes.h>
 #include <jansson.h>
 #include <flux/core.h>
 #include <flux/shell.h>
@@ -60,6 +58,7 @@
 
 #include "codec.h"
 #include "interthread.h"
+#include "jobdict.h"
 
 #include "fence.h"
 
@@ -78,14 +77,6 @@ struct fence_call {
     struct fence_call *next;    // next fence in progress
 };
 
-/* The sequence number of the next exchange over a set of ranks.
- */
-struct fence_seq {
-    char *set;                  // encoded idset of ranks, or "all"
-    int seq;
-    struct fence_seq *next;
-};
-
 struct fence {
     flux_shell_t *shell;
     struct interthread *it;
@@ -94,7 +85,7 @@ struct fence {
     char nspace[PMIX_MAX_NSLEN + 1]; // this job's namespace
     char key[32];               // this shell's jobdict key
     int trace_flag;
-    struct fence_seq *seqs;     // one per set of ranks seen
+    struct jobdict_tags *tags;  // exchange tags, one sequence per rank set
     struct fence_call *calls;   // fences in progress, found by tag
 };
 
@@ -148,51 +139,6 @@ static struct fence_call *calls_pop (struct fence *fx, const char *tag)
         }
     }
     return NULL;
-}
-
-/* Call a jobdict topic through the plugin stack.
- * On success, return 0.  If argsp is set, the caller gets the args and
- * must destroy them.  On failure, log the errmsg from jobdict and
- * return -1.
- */
-static int jobdict_call (struct fence *fx,
-                         const char *topic,
-                         flux_plugin_arg_t **argsp,
-                         const char *fmt,
-                         ...)
-{
-    flux_plugin_arg_t *args;
-    const char *errmsg = NULL;
-    va_list ap;
-    int rc;
-
-    if (!(args = flux_plugin_arg_create ())) {
-        shell_warn ("%s: error creating args", topic);
-        return -1;
-    }
-    va_start (ap, fmt);
-    rc = flux_plugin_arg_vpack (args, FLUX_PLUGIN_ARG_IN, fmt, ap);
-    va_end (ap);
-    if (rc < 0) {
-        shell_warn ("%s: error packing args", topic);
-        goto error;
-    }
-    if (flux_shell_plugstack_call (fx->shell, topic, args) < 0) {
-        (void)flux_plugin_arg_unpack (args,
-                                      FLUX_PLUGIN_ARG_OUT,
-                                      "{s:s}",
-                                      "errmsg", &errmsg);
-        shell_warn ("%s: %s", topic, errmsg ? errmsg : "failed");
-        goto error;
-    }
-    if (argsp)
-        *argsp = args;
-    else
-        flux_plugin_arg_destroy (args);
-    return 0;
-error:
-    flux_plugin_arg_destroy (args);
-    return -1;
 }
 
 /* Concatenate the blobs in result into one buffer.  The caller must
@@ -305,26 +251,6 @@ static int parse_fence_attr (struct fence_call *fxcall, pmix_info_t *info)
     return 0;
 }
 
-/* Return the next sequence number for exchanges over set.
- * Return -1 on failure.
- */
-static int seq_next (struct fence *fx, const char *set)
-{
-    struct fence_seq *fs;
-
-    for (fs = fx->seqs; fs != NULL; fs = fs->next) {
-        if (!strcmp (fs->set, set))
-            return fs->seq++;
-    }
-    if (!(fs = calloc (1, sizeof (*fs))) || !(fs->set = strdup (set))) {
-        free (fs);
-        return -1;
-    }
-    fs->next = fx->seqs;
-    fx->seqs = fs;
-    return fs->seq++;
-}
-
 /* Find the shells that host the fence procs.
  * Return the set of shells as a new idset.  Return NULL for a fence
  * over the wildcard rank, or on error.  Set *statusp to PMIX_SUCCESS
@@ -402,54 +328,22 @@ error:
     return NULL;
 }
 
-/* The maximum length of a rank set in a tag.  If a set is longer, for
- * example the node roots of a large communicator, the tag has a hash
- * of the set.
- */
-#define TAG_SET_MAX 64
-
-/* 64-bit FNV-1a.
- */
-static uint64_t hash_str (const char *s)
-{
-    uint64_t h = 0xcbf29ce484222325ULL;
-
-    while (*s) {
-        h ^= (unsigned char)*s++;
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
-
 /* Create the exchange tag for a fence over ranks.  If ranks is NULL,
  * the fence is over all ranks.  The tag is the set of ranks and a
- * sequence number for that set.  If the set is long, the tag has a
- * hash of the set.  Two fences that are in progress at the same time
- * have the same tag only if their sets have the same hash and their
- * sequence numbers are equal.  Return NULL on failure.
+ * sequence number for that set.  Return NULL on failure.
  */
 static char *tag_create (struct fence *fx, const struct idset *ranks)
 {
-    char *set = NULL;
-    char *tag = NULL;
-    int seq;
-    int rc;
+    char *set;
+    char *tag;
 
-    if (ranks) {
-        if (!(set = idset_encode (ranks, IDSET_FLAG_RANGE)))
-            return NULL;
-    }
-    else if (!(set = strdup ("all")))
-        return NULL;
-    if ((seq = seq_next (fx, set)) < 0)
-        goto done;
-    if (strlen (set) <= TAG_SET_MAX)
-        rc = asprintf (&tag, "%s:%d", set, seq);
+    if (ranks)
+        set = idset_encode (ranks, IDSET_FLAG_RANGE);
     else
-        rc = asprintf (&tag, "#%016" PRIx64 ":%d", hash_str (set), seq);
-    if (rc < 0)
-        tag = NULL;
-done:
+        set = strdup ("all");
+    if (!set)
+        return NULL;
+    tag = jobdict_tags_next (fx->tags, set);
     free (set);
     return tag;
 }
@@ -524,7 +418,7 @@ static void fence_shell_cb (const flux_msg_t *msg, void *arg)
     /* Put the blob.  If the fence does not collect data, put an empty
      * blob instead.
      */
-    if (jobdict_call (fx,
+    if (jobdict_call (fx->shell,
                       "jobdict.put",
                       NULL,
                       "{s:s s:s s:O}",
@@ -538,7 +432,7 @@ static void fence_shell_cb (const flux_msg_t *msg, void *arg)
      * The fence must be in the list before the exit callback runs.
      */
     calls_push (fx, fxcall);
-    if (jobdict_call (fx,
+    if (jobdict_call (fx->shell,
                       "jobdict.exchange",
                       NULL,
                       "{s:s s:s s:s? s:s}",
@@ -618,12 +512,7 @@ void fence_destroy (struct fence *fx)
             fx->calls = fxcall->next;
             fence_call_destroy (fxcall);
         }
-        while (fx->seqs) {
-            struct fence_seq *fs = fx->seqs;
-            fx->seqs = fs->next;
-            free (fs->set);
-            free (fs);
-        }
+        jobdict_tags_destroy (fx->tags);
         free (fx);
         errno = saved_errno;
         global_fence_ctx = NULL;
@@ -636,8 +525,6 @@ struct fence *fence_create (flux_plugin_t *p,
 {
     flux_shell_t *shell = flux_plugin_get_shell (p);
     struct fence *fx;
-    flux_plugin_arg_t *args;
-    const char *name = NULL;
     flux_jobid_t id;
 
     if (!(fx = calloc (1, sizeof (*fx))))
@@ -645,6 +532,8 @@ struct fence *fence_create (flux_plugin_t *p,
     fx->shell = shell;
     fx->it = it;
     fx->trace_flag = 1; // stuck on for now
+    if (!(fx->tags = jobdict_tags_create ()))
+        goto error;
     if (flux_shell_info_unpack (shell,
                                 "{s:I s:i}",
                                 "jobid", &id,
@@ -664,28 +553,8 @@ struct fence *fence_create (flux_plugin_t *p,
                                  exchange_exit_cb,
                                  fx) < 0)
         goto error;
-    /* flux_shell_plugstack_call() succeeds when no plugin handles the
-     * topic.  The jobdict plugin sets name in the OUT args to show that
-     * it handled jobdict.create.  If name is not set, the flux-shell has
-     * no jobdict plugin.  flux-core 0.91.0 added it.
-     */
-    if (jobdict_call (fx,
-                      "jobdict.create",
-                      &args,
-                      "{s:s s:i}",
-                      "name", FENCE_JOBDICT,
-                      "k", k) < 0)
+    if (jobdict_create (shell, FENCE_JOBDICT, k) < 0)
         goto error;
-    (void)flux_plugin_arg_unpack (args,
-                                  FLUX_PLUGIN_ARG_OUT,
-                                  "{s:s}",
-                                  "name", &name);
-    flux_plugin_arg_destroy (args);
-    if (!name) {
-        shell_log_error ("jobdict plugin not found (need flux-core >= 0.91.0)");
-        errno = ENOSYS;
-        goto error;
-    }
     global_fence_ctx = fx;
     return fx;
 error:

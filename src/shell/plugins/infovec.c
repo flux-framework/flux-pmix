@@ -173,6 +173,22 @@ int infovec_set_procs (struct infovec *iv,
     return 0;
 }
 
+int infovec_set_size (struct infovec *iv, const char *key, size_t value)
+{
+    pmix_info_t *info;
+
+    if (!iv || !key) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(info = alloc_slot (iv)))
+        return -1;
+    strlcpy (info->key, key, sizeof (info->key));
+    info->value.type = PMIX_SIZE;
+    info->value.data.size = value;
+    return 0;
+}
+
 /* Set a data array and steal it.
  */
 static int set_darray_new (struct infovec *iv,
@@ -195,6 +211,28 @@ static int set_darray_new (struct infovec *iv,
     strlcpy (info->key, key, sizeof (info->key));
     info->value.type = PMIX_DATA_ARRAY;
     info->value.data.darray = darray;
+    return 0;
+}
+
+int infovec_set_proc_array (struct infovec *iv,
+                            const char *key,
+                            const pmix_proc_t *procs,
+                            size_t nprocs)
+{
+    pmix_proc_t *copy;
+
+    if (!iv || !key || (nprocs > 0 && !procs)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(copy = calloc (nprocs > 0 ? nprocs : 1, sizeof (*copy))))
+        return -1;
+    if (nprocs > 0)
+        memcpy (copy, procs, nprocs * sizeof (*copy));
+    if (set_darray_new (iv, key, PMIX_PROC, copy, nprocs) < 0) {
+        free (copy);
+        return -1;
+    }
     return 0;
 }
 

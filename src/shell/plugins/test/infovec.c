@@ -169,6 +169,39 @@ void basic (void)
         "procs are set correctly");
     idset_destroy (ids);
 
+    /* size */
+    ok (infovec_set_size (iv, "sz", 1UL << 33) == 0,
+        "infovec_set_size sz=2^33 works");
+    ok (infovec_count (iv) == 7,
+        "infovec_count returns 7");
+    info = infovec_info (iv);
+    ok (strcmp (info[6].key, "sz") == 0
+        && info[6].value.type == PMIX_SIZE
+        && info[6].value.data.size == 1UL << 33,
+        "key, type, and value are set correctly");
+
+    /* proc array copy */
+    pmix_proc_t src[2];
+    memset (src, 0, sizeof (src));
+    strcpy (src[0].nspace, "a");
+    src[0].rank = 7;
+    strcpy (src[1].nspace, "b");
+    src[1].rank = PMIX_RANK_WILDCARD;
+    ok (infovec_set_proc_array (iv, "pc", src, 2) == 0,
+        "infovec_set_proc_array pc={a.7,b.*} works");
+    info = infovec_info (iv);
+    ok (strcmp (info[7].key, "pc") == 0
+        && info[7].value.type == PMIX_DATA_ARRAY
+        && info[7].value.data.darray->type == PMIX_PROC
+        && info[7].value.data.darray->size == 2,
+        "value is a PMIX_PROC array of size 2");
+    procs = info[7].value.data.darray->array;
+    ok (procs != src
+        && strcmp (procs[0].nspace, "a") == 0 && procs[0].rank == 7
+        && strcmp (procs[1].nspace, "b") == 0
+        && procs[1].rank == PMIX_RANK_WILDCARD,
+        "procs are a copy");
+
     infovec_destroy (iv);
 }
 
@@ -293,6 +326,12 @@ void badarg (void)
     ok (infovec_set_procs (iv, "foo", "ns", NULL) < 0 && errno == EINVAL,
         "infovec_set_procs ranks=NULL fails with EINVAL");
     idset_destroy (ids);
+    errno = 0;
+    ok (infovec_set_size (NULL, "foo", 1) < 0 && errno == EINVAL,
+        "infovec_set_size iv=NULL fails with EINVAL");
+    errno = 0;
+    ok (infovec_set_proc_array (iv, "foo", NULL, 1) < 0 && errno == EINVAL,
+        "infovec_set_proc_array procs=NULL nprocs=1 fails with EINVAL");
     errno = 0;
     ok (infovec_set_infovec_new (NULL, "foo", iv) < 0 && errno == EINVAL,
         "infovec_set_infovec_new iv=NULL fails with EINVAL");

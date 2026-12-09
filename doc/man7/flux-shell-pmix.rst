@@ -114,9 +114,9 @@ SHELL OPTIONS
 
 .. option:: pmix.exchange.k=N
 
-  Set the fanout of the tree that a fence exchange runs over, as
-  :core:man1:`flux-shell` option **pmi-simple.exchange.k** does for
-  PMI-1.  The default is 2.
+  Set the fanout of the tree that a fence or group exchange runs
+  over, as :core:man1:`flux-shell` option **pmi-simple.exchange.k**
+  does for PMI-1.  The default is 2.
 
 .. option:: pmix.wirecapture=PATH
 

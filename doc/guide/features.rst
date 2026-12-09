@@ -442,12 +442,22 @@ Chapter 14 of the Standard, Process Sets and Groups.
      - no
      - Needs a 4.2 server.
 
-   * - :func:`PMIx_Group_construct`, :func:`PMIx_Group_destruct`,
-       :func:`PMIx_Group_invite`, :func:`PMIx_Group_join`,
+   * - :func:`PMIx_Group_construct`, :func:`PMIx_Group_destruct`
+     - partial
+     - With a 4.2.4+ or 5.0 server.  The members must be in one job.
+       Assigns a context ID on request.  Does not honor
+       ``PMIX_TIMEOUT``.
+
+   * - :func:`PMIx_Group_invite`, :func:`PMIx_Group_join`,
        :func:`PMIx_Group_leave`
      - no
-     - Needs a 4.2 server.  MPI Sessions in Open MPI 5.0 and later
-       are built on groups.
+     - Not implemented.
+
+Open MPI 5.0 and later make each communicator with a group construct,
+for example in ``MPI_Comm_create_from_group()``.  It asks for a context
+ID.  The ID is unique within the job.  A 6.0 or later server uses
+another group protocol, which flux-pmix does not implement.  There a
+group construct fails with ``PMIX_ERR_NOT_SUPPORTED``.
 
 Fabric Support
 --------------

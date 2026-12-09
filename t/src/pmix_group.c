@@ -12,9 +12,11 @@
  *
  * Usage: pmix_group [--procs=IDSET ...] [--count=N] [--name=NAME]
  *        [--same-id] [--info] [--check-info] [--expect-status=STATUS]
+ *        [--local-only=N] [--no-ctxid]
  *
  * The procs in IDSET construct N groups, one after the other.  Each
- * asks for a context ID.  Each member prints a line for each group:
+ * asks for a context ID, unless --no-ctxid is given.  Then the line
+ * shows ctxid=none.  Each member prints a line for each group:
  *
  *   NAME.I: ctxid=0x... members=IDSET
  *
@@ -33,6 +35,11 @@
  * qualifier when they receive it, so the get fails with these clients,
  * under PRRTE too.
  *
+ * With --local-only=N, groups over the Nth set of --procs (from 0) set
+ * PMIX_GROUP_LOCAL_ONLY.  openpmix completes these groups itself and
+ * tells the host.  All members of the set must be on one shell.  The
+ * program does not check this.
+ *
  * With --expect-status, the construct must fail with STATUS.  The
  * program prints "NAME: STATUS" and exits 0.  The status is compared
  * by code, since PMIx_Error_string() of openpmix 4.2.3 and earlier
@@ -50,6 +57,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <flux/optparse.h>
 #include <flux/idset.h>
 
@@ -88,6 +96,12 @@ static struct optparse_option opts[] = {
     },
     { .name = "check-info", .has_arg = 0,
       .usage = "With --info, get PMIX_GROUP_LOCAL_CID of each member",
+    },
+    { .name = "local-only", .has_arg = 1, .arginfo = "N",
+      .usage = "Set PMIX_GROUP_LOCAL_ONLY for groups over the Nth --procs set",
+    },
+    { .name = "no-ctxid", .has_arg = 0,
+      .usage = "Do not ask for a context ID",
     },
     { .name = "expect-status", .has_arg = 1, .arginfo = "STATUS",
       .usage = "The construct must fail with this status",
@@ -206,6 +220,8 @@ int main (int argc, char **argv)
     pmix_status_t expect_status = PMIX_SUCCESS;
     bool info_opt;
     bool check_info;
+    bool no_ctxid;
+    int local_set;
     int count;
     int rc;
     pmix_value_t *val;
@@ -223,6 +239,8 @@ int main (int argc, char **argv)
     same_id = optparse_hasopt (p, "same-id");
     info_opt = optparse_hasopt (p, "info");
     check_info = optparse_hasopt (p, "check-info");
+    no_ctxid = optparse_hasopt (p, "no-ctxid");
+    local_set = optparse_get_int (p, "local-only", -1);
     expect = optparse_get_str (p, "expect-status", NULL);
     if (expect)
         expect_status = status_decode (expect);
@@ -253,6 +271,11 @@ int main (int argc, char **argv)
             log_msg_exit ("could not create idset");
         nsets = 1;
     }
+    if (local_set >= nsets)
+        log_msg_exit ("--local-only=%d: there are %d sets (0-%d)",
+                      local_set,
+                      nsets,
+                      nsets - 1);
 
     for (int i = 0; i < count; i++) {
         struct idset *ids = sets[i % nsets];
@@ -260,8 +283,8 @@ int main (int argc, char **argv)
         size_t nprocs;
         char grp[64];
         char label[64];
-        pmix_info_t info[2];
-        size_t ninfo = 1;
+        pmix_info_t info[3];
+        size_t ninfo = 0;
         pmix_info_t *results = NULL;
         size_t nresults = 0;
         size_t ctxid = 0;
@@ -282,7 +305,16 @@ int main (int argc, char **argv)
             snprintf (grp, sizeof (grp), "%s", name);
         else
             snprintf (grp, sizeof (grp), "%s", label);
-        PMIX_INFO_LOAD (&info[0], PMIX_GROUP_ASSIGN_CONTEXT_ID, NULL, PMIX_BOOL);
+        if (!no_ctxid)
+            PMIX_INFO_LOAD (&info[ninfo++],
+                            PMIX_GROUP_ASSIGN_CONTEXT_ID,
+                            NULL,
+                            PMIX_BOOL);
+        if (i % nsets == local_set)
+            PMIX_INFO_LOAD (&info[ninfo++],
+                            PMIX_GROUP_LOCAL_ONLY,
+                            NULL,
+                            PMIX_BOOL);
         if (info_opt)
             group_info_load (&info[ninfo++], self.rank);
         rc = PMIx_Group_construct (grp,
@@ -312,15 +344,21 @@ int main (int argc, char **argv)
                           label,
                           PMIx_Error_string (rc));
         for (size_t j = 0; j < nresults; j++) {
-            if (PMIX_CHECK_KEY (&results[j], PMIX_GROUP_CONTEXT_ID)) {
+            /* An openpmix 5.0 server gives SIZE_MAX if no ID was assigned.
+             */
+            if (PMIX_CHECK_KEY (&results[j], PMIX_GROUP_CONTEXT_ID)
+                && results[j].value.data.size != SIZE_MAX) {
                 ctxid = results[j].value.data.size;
                 have_ctxid = true;
             }
         }
-        if (!have_ctxid)
+        if (!have_ctxid && !no_ctxid)
             log_msg_exit ("%d: %s: no context ID", self.rank, label);
         members = members_encode (results, nresults);
-        printf ("%s: ctxid=%#zx members=%s\n", label, ctxid, members);
+        if (have_ctxid)
+            printf ("%s: ctxid=%#zx members=%s\n", label, ctxid, members);
+        else
+            printf ("%s: ctxid=none members=%s\n", label, members);
         fflush (stdout);
         free (members);
         if (info_opt && check_info) {

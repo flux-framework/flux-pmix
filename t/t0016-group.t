@@ -122,6 +122,29 @@ test_expect_success GROUP 'a group ID is used again with other members' '
 	grep "flux-shell\[2\].*completed pmix group exchange construct:x:0,2:1:" \
 		reuse.err
 '
+# With block placement, ranks 2-3 are on shell 1.  All members are local,
+# so openpmix completes the group itself and tells the host.
+test_expect_success GROUP 'a local-only group is acknowledged without an exchange' '
+	run_timeout 30 flux run -N2 -n4 -overbose=2 ${GROUP} --procs=2-3 \
+		--local-only=0 --no-ctxid >lo.out 2>lo.err &&
+	check_agree lo.out 2 &&
+	grep -x "grp.0: ctxid=none members=2-3" lo.out &&
+	grep "flux-shell\[1\].*pmix group construct grp.0 is local" lo.err &&
+	test_must_fail grep "pmix group exchange" lo.err
+'
+test_expect_success GROUP 'a local-only group that asks for a context ID gets one' '
+	run_timeout 30 flux run -N2 -n4 ${GROUP} --procs=2-3 \
+		--local-only=0 >lo2.out &&
+	check_agree lo2.out 2 &&
+	grep -x "grp.0: ctxid=0x200000000 members=2-3" lo2.out
+'
+# The local group and the exchanged group have the same leader, shell 0.
+test_expect_success GROUP 'local and exchanged groups never share a context ID' '
+	run_timeout 30 flux run -N2 -n4 ${GROUP} --procs=0-1 --procs=0-3 \
+		--local-only=0 --count=2 >lo3.out &&
+	grep -x "grp.0: ctxid=0x100000000 members=0-1" lo3.out &&
+	grep -x "grp.1: ctxid=0x100000001 members=0-3" lo3.out
+'
 test_expect_success GROUP 'group info is accepted' '
 	run_timeout 30 flux run -N2 -n4 ${GROUP} --info --count=2 >info.out &&
 	check_agree info.out 8

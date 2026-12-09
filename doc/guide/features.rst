@@ -357,11 +357,38 @@ Chapter 10 of the Standard, Event Notification.
 
    * - :func:`PMIx_Notify_event`
      - yes
-     - Delivered within a node only.
+     - Delivered to the tasks of the job.  See the ranges below.
 
-The server logs each event it receives as a shell warning.  An event
-a client notifies reaches the clients on its node that registered for
-it.  Nothing carries it to other nodes.
+The server delivers an event to the clients on its node that registered
+for it.  If the range is wider than the node, the shell sends the event
+to the other shells in the range, and their servers deliver it to their
+clients.  This is the server's ``notify_event`` callback.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 50
+
+   * - Range
+     - Delivered to
+
+   * - :const:`PMIX_RANGE_LOCAL`
+     - The tasks on the node of the source.
+
+   * - :const:`PMIX_RANGE_NAMESPACE`, :const:`PMIX_RANGE_SESSION`,
+       :const:`PMIX_RANGE_GLOBAL`
+     - All tasks of the job.  A shell knows only its job, so an event
+       does not reach other jobs.
+
+   * - :const:`PMIX_RANGE_CUSTOM`
+     - The tasks of this job that :const:`PMIX_EVENT_CUSTOM_RANGE`
+       lists.
+
+   * - :const:`PMIX_RANGE_PROC_LOCAL`, :const:`PMIX_RANGE_RM`
+     - Not sent to other nodes.
+
+The shell of the source logs each event as a shell warning.  A shell
+whose tasks have all exited may be gone, and then its node misses later
+events.
 
 Process Management
 ------------------

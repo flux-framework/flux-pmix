@@ -838,6 +838,7 @@ static int px_init (flux_plugin_t *p,
         return -1;
     }
     server_callbacks.module.log = log_server_cb;
+    server_callbacks.module.notify_event = notify_event_server_cb;
     /* openpmix's own syslog plog module claims the syslog channels
      * before the log callback is reached, and writes them to the
      * node's syslog instead of the job.  In 3.x it then marks each
@@ -997,7 +998,7 @@ static int px_init (flux_plugin_t *p,
     }
     px->server_initialized = true;
 
-    if (!(px->notify = notify_create (shell, px->it))) {
+    if (!(px->notify = notify_create (shell, px->it, px->nspace))) {
         shell_log_error ("could not create notify handler");
         return -1;
     }

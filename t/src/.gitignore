@@ -9,6 +9,7 @@
 /mpi_sessions
 /mpi_version
 /notify
+/event
 /version
 /topo
 /query

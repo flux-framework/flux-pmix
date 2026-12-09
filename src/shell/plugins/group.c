@@ -63,6 +63,7 @@
 #include "config.h"
 #endif
 #include <string.h>
+#include <assert.h>
 #include <stdint.h>
 #include <jansson.h>
 #include <flux/core.h>
@@ -505,18 +506,22 @@ static void group_shell_cb (const flux_msg_t *msg, void *arg)
         rc = PMIX_ERR_NOT_SUPPORTED;
         goto error;
     }
-    /* openpmix has completed an operation over local members by itself.
-     * It tells the host so that the host can track the group.
+    /* openpmix has constructed a group of local members by itself.
+     * It tells the host so that the host can track the group.  This
+     * shell leads.  It assigns a context ID if one was asked for.
+     * group_server_cb() answers a local destruct.
      */
     if (gcall->local_only) {
+        uint32_t counter = 0;
+
+        assert (gcall->op == PMIX_GROUP_CONSTRUCT);
         shell_trace ("pmix group %s %s is local",
                      op_name (gcall->op),
                      gcall->id);
-        if (gcall->op == PMIX_GROUP_CONSTRUCT
-            && infovec_set_proc_array (gcall->results,
-                                       PMIX_GROUP_MEMBERSHIP,
-                                       gcall->procs,
-                                       gcall->nprocs) < 0) {
+        gcall->leader = grp->shell_rank;
+        if (gcall->assign_ctxid)
+            counter = grp->ctxid_counter++;
+        if (construct_results (grp, gcall, counter, NULL, 0) < 0) {
             rc = PMIX_ERR_NOMEM;
             goto error;
         }

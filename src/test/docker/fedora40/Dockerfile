@@ -51,9 +51,10 @@ RUN \
 # ref is given.  A built library and a distribution one have the same
 # soname, and Open MPI's binaries carry no rpath, so only one of each
 # may be installed.  The distribution's Open MPI lands under
-# /usr/lib64/openmpi, which ENV puts on the paths.
-RUN sudo yum -y update \
- && sudo yum -y install \
+# /usr/lib64/openmpi, which ENV puts on the paths.  There is no
+# yum update: a mirror that is mid-sync can offer a package before
+# the one it needs, and the update would fail the build.
+RUN sudo yum -y install \
     libevent-devel \
     zlib-devel \
     flex \

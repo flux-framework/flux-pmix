@@ -54,7 +54,7 @@ RUN \
 # /usr/lib64/openmpi, which ENV puts on the paths.  There is no
 # yum update: a mirror that is mid-sync can offer a package before
 # the one it needs, and the update would fail the build.
-RUN sudo yum -y install \
+RUN sudo yum -y --setopt=retries=10 --setopt=timeout=60 install \
     libevent-devel \
     zlib-devel \
     wireshark-cli \
@@ -68,20 +68,22 @@ ENV PATH=/usr/lib64/openmpi/bin:$PATH \
 # build the client openpmix into the system prefix and the server one
 # into /opt/openpmix-server, when a ref is given.  A base image may
 # have left a distribution pmix's components under the prefix.
-RUN for side in client server; do \
+RUN retry() { for i in 1 2 3 4; do "$@" && return 0; sleep 15; done; "$@"; }; \
+    for side in client server; do \
       eval ref=\$OPENPMIX_$(echo $side | tr a-z A-Z); \
       eval args=\$OPENPMIX_$(echo $side | tr a-z A-Z)_CONFIGURE; \
       test -n "$ref" || continue; \
       if test $side = client; then prefix=/usr; \
       else prefix=/opt/openpmix-server; fi; \
       sudo rm -rf $prefix/lib64/pmix $prefix/lib/pmix; \
-      case $ref in *\**) ref=$(git ls-remote --tags --refs \
-        https://github.com/openpmix/openpmix "$ref" \
+      case $ref in *\**) tags=$(retry git ls-remote --tags --refs \
+        https://github.com/openpmix/openpmix "$ref") || exit 1; \
+        ref=$(echo "$tags" \
         | sed 's,.*/,,; s/rc/~rc/' | sort -V | tail -1 | sed 's/~//'); \
         echo "openpmix $side: newest tag is $ref";; esac; \
       cd /tmp \
-   && git clone -b $ref --recursive --depth=1 \
-        https://github.com/openpmix/openpmix \
+   && retry sh -c "rm -rf openpmix; git clone -b $ref --recursive \
+        --depth=1 https://github.com/openpmix/openpmix" \
    && cd openpmix \
    && ./autogen.pl \
    && ./configure --prefix=$prefix \
@@ -89,14 +91,16 @@ RUN for side in client server; do \
    && make -j $(nproc) \
    && sudo make install \
    && cd .. \
-   && rm -rf openpmix; \
+   && rm -rf openpmix \
+   || exit 1; \
     done
 
 # build Open MPI when a ref is given
-RUN if test -n "$OMPI"; then \
+RUN retry() { for i in 1 2 3 4; do "$@" && return 0; sleep 15; done; "$@"; }; \
+    if test -n "$OMPI"; then \
       cd /tmp \
-   && git clone -b $OMPI --recursive --depth=1 \
-        https://github.com/open-mpi/ompi \
+   && retry sh -c "rm -rf ompi; git clone -b $OMPI --recursive \
+        --depth=1 https://github.com/open-mpi/ompi" \
    && cd ompi \
    && ./autogen.pl \
    && ./configure --prefix=/usr \
@@ -115,8 +119,10 @@ RUN if test -n "$OMPI"; then \
 # prefix is the client openpmix, built or from the distribution.
 RUN if test -n "$MPICH"; then \
       cd /tmp \
-   && wget -O - https://github.com/pmodels/mpich/releases/download/v$MPICH/mpich-$MPICH.tar.gz \
-      | tar xz \
+   && wget --tries=5 --retry-connrefused --waitretry=15 \
+        https://github.com/pmodels/mpich/releases/download/v$MPICH/mpich-$MPICH.tar.gz \
+   && tar xzf mpich-$MPICH.tar.gz \
+   && rm mpich-$MPICH.tar.gz \
    && cd mpich-$MPICH \
    && ./configure --prefix=/usr \
         --with-pmi=pmix --with-pmix=$(pkg-config --variable=prefix pmix) \
